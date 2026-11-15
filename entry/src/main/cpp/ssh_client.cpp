@@ -39,7 +39,9 @@ std::string KeyAuthMessage(int code) {
         case LIBSSH2_ERROR_PUBLICKEY_UNVERIFIED:
             return "服务器不接受这把公钥，请确认对应公钥已加入服务器 authorized_keys";
         case LIBSSH2_ERROR_AUTHENTICATION_FAILED:
-            return "密钥认证被拒绝，请检查用户名与私钥是否匹配";
+            // libssh2 1.11 returns this both when the server rejects an unknown key and
+            // when the username is wrong, so name the more likely cause first.
+            return "服务器拒绝该私钥：请确认公钥已加入服务器 authorized_keys，且用户名正确";
         case LIBSSH2_ERROR_FILE:
             return "私钥无法解析，请确认文件为未加密的 OpenSSH 或 PEM 私钥，且口令正确";
         default:

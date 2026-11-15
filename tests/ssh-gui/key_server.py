@@ -11,30 +11,98 @@ device side can be compared with what the server saw. No real credentials.
 """
 import argparse
 import base64
+import errno
 import hashlib
 import json
 import logging
+import os
+import posixpath
 import signal
 import socket
 import threading
 import time
+from pathlib import Path
 
 import paramiko
 
 from config import DATA, HOST_PORT
 
 
+class BoundedSftp(paramiko.SFTPServerInterface):
+    """Expose only the prepared sample directory; never the host filesystem."""
+
+    def __init__(self, server, root):
+        super().__init__(server)
+        self.root = Path(root).resolve()
+
+    def _local(self, path):
+        target = (self.root / posixpath.normpath(path).lstrip('/')).resolve()
+        if target != self.root and not target.is_relative_to(self.root):
+            raise PermissionError(errno.EACCES, 'outside test root')
+        return target
+
+    def list_folder(self, path):
+        try:
+            entries = []
+            for item in self._local(path).iterdir():
+                entries.append(paramiko.SFTPAttributes.from_stat(item.lstat(), item.name))
+            return entries
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def stat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(self._local(path).stat())
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def lstat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(self._local(path).lstat())
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def open(self, path, flags, attr):
+        try:
+            descriptor = os.open(self._local(path), flags, 0o600)
+            stream = os.fdopen(descriptor, 'wb' if flags & os.O_WRONLY else 'rb')
+            handle = paramiko.SFTPHandle(flags)
+            if flags & os.O_WRONLY:
+                handle.writefile = stream
+            else:
+                handle.readfile = stream
+            return handle
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
     logging.getLogger('paramiko').setLevel(logging.CRITICAL)
     DATA.mkdir(parents=True, exist_ok=True)
-    host_key = paramiko.RSAKey.generate(2048)
-    fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(host_key.asbytes()).digest()).decode().rstrip('=')
     # Two synthetic client keys: one authorised, one deliberately not.
-    allowed = paramiko.RSAKey.generate(2048)
-    denied = paramiko.RSAKey.generate(2048)
+    # Reuse the key pair across restarts so a key already copied to the device keeps
+    # working; regenerate only when the file is missing.
+    def load_or_create(path):
+        try:
+            return paramiko.RSAKey(filename=str(path))
+        except (OSError, paramiko.SSHException):
+            generated = paramiko.RSAKey.generate(2048)
+            generated.write_private_key_file(str(path))
+            return generated
+
+    host_key = load_or_create(DATA / 'host_key')
+    allowed = load_or_create(DATA / 'client_allowed')
+    denied = load_or_create(DATA / 'client_denied')
+    fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(host_key.asbytes()).digest()).decode().rstrip('=')
     lock = threading.Lock()
     events = []
+    # Sample tree for the SFTP subsystem; kept inside the ignored build directory.
+    sftp_root = DATA / 'sftp-root'
+    sftp_root.mkdir(parents=True, exist_ok=True)
+    (sftp_root / 'welcome.txt').write_bytes(b'public key sftp fixture\n')
+    (sftp_root / 'sub').mkdir(exist_ok=True)
+    (sftp_root / 'sub' / 'nested.txt').write_bytes(b'nested\n')
 
     def record(kind, connection, detail=''):
         with lock:
@@ -52,6 +120,13 @@ def main():
     class Server(paramiko.ServerInterface):
         def __init__(self, connection):
             self.connection = connection
+
+        def check_channel_request(self, kind, chanid):
+            # Paramiko denies every channel unless this returns OPEN_SUCCEEDED, and SFTP
+            # needs a session channel, so allow only that kind.
+            if kind == 'session':
+                return paramiko.OPEN_SUCCEEDED
+            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
         def get_allowed_auths(self, username):
             return 'publickey'
@@ -77,6 +152,8 @@ def main():
             record('accepted', connection)
             transport = paramiko.Transport(sock)
             transport.add_server_key(host_key)
+            # Serve a real SFTP subsystem so the key session can be exercised end to end.
+            transport.set_subsystem_handler('sftp', paramiko.SFTPServer, BoundedSftp, sftp_root)
             transport.start_server(server=Server(connection))
             record('handshake_done', connection)
             while transport.is_active():
@@ -100,8 +177,6 @@ def main():
         listener.listen(8)
         # Write the synthetic client keys to the ignored build directory so the device
         # side can load the same material; they are deleted when the server stops.
-        allowed.write_private_key_file(str(DATA / 'allowed_key'))
-        denied.write_private_key_file(str(DATA / 'denied_key'))
         record('ready', 0)
         print('Public-key SSH test server ready; fingerprints written under build/ssh-gui', flush=True)
         connection = 0
@@ -113,8 +188,8 @@ def main():
         pass
     finally:
         listener.close()
-        for name in ('allowed_key', 'denied_key'):
-            (DATA / name).unlink(missing_ok=True)
+        # Key files under build/ssh-gui are intentionally kept so the next run reuses
+        # the same identity; the directory is git-ignored and contains synthetic keys only.
 
 
 if __name__ == '__main__':
