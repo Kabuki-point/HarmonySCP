@@ -36,4 +36,5 @@
 - [2026-11-05 / 02：Windows x86_64 模拟器验证 SSH 与 SFTP（第一批）](changes/2026-11-05-02-windows-x86-emulator-validation.md)
 - [2026-11-05 / 03：按项目进展更新需求构思文档并排除 docx 产物入库](changes/2026-11-05-03-update-requirements-doc.md)
 - [2026-11-10 / 01：接入 SSH 终端和 Phone 输入](changes/2026-11-10-01-termark-phone.md)
+- [2026-12-03 / 01：验证 SSH 终端分支并修复测试服务](changes/2026-12-03-01-termark-phone-verification.md)
 - [新改动记录模板](changes/TEMPLATE.md)
