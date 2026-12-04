@@ -11,6 +11,7 @@
 - [x86_64 模拟器 SSH 功能验证](validation/emulator-ssh-validation.md)
 - [SSH GUI 脚本运行与 uv 环境](validation/ssh-gui-testing.md)
 - [SFTP 单文件传输验证](validation/sftp-validation.md)
+- [SSH 终端与 Phone 验证](validation/terminal-phone-validation.md)
 - [第三方依赖来源与许可证](../third_party/NOTICE.md)
 
 ## Agent 改动记录
@@ -35,6 +36,9 @@
 - [2026-11-05 / 02：Windows x86_64 模拟器验证 SSH 与 SFTP（第一批）](changes/2026-11-05-02-windows-x86-emulator-validation.md)
 - [2026-11-05 / 03：按项目进展更新需求构思文档并排除 docx 产物入库](changes/2026-11-05-03-update-requirements-doc.md)
 - [2026-11-10 / 01：SSH 公钥认证（第一批：Native 核心与接口）](changes/2026-11-10-01-ssh-key-auth-native.md)
+- [2026-11-10 / 01：接入 SSH 终端和 Phone 输入](changes/2026-11-10-01-termark-phone.md)
 - [2026-11-12 / 01：公钥认证设备端验证尝试与阻塞](changes/2026-11-12-01-emulator-key-auth-attempt.md)
 - [2026-11-15 / 01：SSH 公钥认证（第二批：UI 与设备端实测）](changes/2026-11-15-01-ssh-key-auth-ui.md)
+- [2026-12-03 / 01：验证 SSH 终端分支并修复测试服务](changes/2026-12-03-01-termark-phone-verification.md)
+- [2026-12-04 / 01：整合 SSH、SFTP 和终端基线](changes/2026-12-04-01-core-branch-integration.md)
 - [新改动记录模板](changes/TEMPLATE.md)

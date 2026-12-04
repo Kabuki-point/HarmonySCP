@@ -8,6 +8,7 @@ import errno
 import logging
 import os
 import posixpath
+from queue import Empty, Queue
 from pathlib import Path
 import socket
 import subprocess
@@ -28,11 +29,16 @@ CLIENT_PASSPHRASE = 'test-passphrase-9f2'
 client_pubkey = client_key.get_name() + ' ' + client_key.get_base64()
 
 class Server(paramiko.ServerInterface):
-    def __init__(self, sftp_enabled, auth_mode='password'):
+    def __init__(self, sftp_enabled, terminal_enabled, auth_mode):
         self.attempts = 0
         self.key_attempts = 0
         self.sftp_enabled = sftp_enabled
+        self.terminal_enabled = terminal_enabled
         self.auth_mode = auth_mode
+        self.shells = Queue()
+        self.pty_requests = []
+        self.window_changes = []
+
     def check_channel_request(self, kind, chanid):
         if self.sftp_enabled and kind == 'session':
             return paramiko.OPEN_SUCCEEDED
@@ -41,7 +47,9 @@ class Server(paramiko.ServerInterface):
         return self.auth_mode
     def check_auth_password(self, username, password):
         self.attempts += 1
-        return paramiko.AUTH_SUCCESSFUL if (username, password) == ('tester', 'secret') else paramiko.AUTH_FAILED
+        if self.auth_mode == 'password' and (username, password) == ('tester', 'secret'):
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
     def check_auth_publickey(self, username, server_key):
         self.key_attempts += 1
         # Paramiko calls this even when only password is advertised, so enforce the
@@ -51,6 +59,44 @@ class Server(paramiko.ServerInterface):
         if username != 'tester':
             return paramiko.AUTH_FAILED
         return paramiko.AUTH_SUCCESSFUL if server_key.asbytes() == client_key.asbytes() else paramiko.AUTH_FAILED
+
+    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
+        self.pty_requests.append((term, width, height))
+        return self.terminal_enabled and width != 42
+
+    def check_channel_shell_request(self, channel):
+        if not self.terminal_enabled:
+            return False
+        self.shells.put(channel)
+        return True
+
+    def check_channel_window_change_request(self, channel, width, height, pixelwidth, pixelheight):
+        self.window_changes.append((width, height))
+        return self.terminal_enabled
+
+
+def echo_shell(channel):
+    """Deterministic byte echo. No commands are executed by the fixture."""
+    pending = bytearray()
+    try:
+        channel.settimeout(8)
+        channel.sendall(b'fixture-ready\r\n')
+        while data := channel.recv(4096):
+            pending.extend(data)
+            while b'\r' in pending:
+                end = pending.index(b'\r') + 1
+                line = bytes(pending[:end])
+                del pending[:end]
+                if line == b'fixture-exit\r':
+                    channel.sendall(b'x' * 40000 + b'fixture-end')
+                    channel.shutdown_write()
+                    return
+                channel.sendall(line)
+    except (EOFError, OSError):
+        pass
+    finally:
+        channel.close()
+
 
 class SlowFile(paramiko.SFTPHandle):
     def stat(self):
@@ -155,25 +201,19 @@ class SftpFixture(paramiko.SFTPServerInterface):
             return paramiko.SFTPServer.convert_errno(error.errno)
 
 
-for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
-             'pubkey-ok', 'pubkey-wrong', 'pubkey-encrypted', 'pubkey-password-only'):
+for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 'terminal',
+             'pubkey-ok', 'pubkey-wrong', 'pubkey-encrypted', 'pubkey-password-only', 'pubkey-terminal'):
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     port = listener.getsockname()[1]
-    server = Server(mode == 'sftp', 'publickey' if mode.startswith('pubkey') and mode != 'pubkey-password-only'
-                    else 'password')
+    key_mode = mode.startswith('pubkey')
+    terminal_enabled = mode in ('terminal', 'pubkey-terminal')
+    sftp_enabled = mode == 'sftp' or terminal_enabled
+    auth_mode = 'publickey' if key_mode and mode != 'pubkey-password-only' else 'password'
+    server = Server(sftp_enabled, terminal_enabled, auth_mode)
     stop = threading.Event()
-    temporary = tempfile.TemporaryDirectory() if mode == 'sftp' else None
+    temporary = tempfile.TemporaryDirectory() if sftp_enabled else None
     keyring = None
-    if mode.startswith('pubkey'):
-        keyring = tempfile.TemporaryDirectory()
-        directory = Path(keyring.name)
-        client_key.write_private_key_file(str(directory / 'id_rsa'))
-        (directory / 'id_rsa.pub').write_text(client_pubkey + '\n', encoding='utf-8')
-        other_key.write_private_key_file(str(directory / 'id_other'))
-        # The encrypted variant must be the same authorised key, so the passphrase path is what
-        # is under test rather than the authorisation list.
-        client_key.write_private_key_file(str(directory / 'id_encrypted'), password=CLIENT_PASSPHRASE)
     if temporary:
         root = Path(temporary.name)
         work = root / 'work'
@@ -182,12 +222,23 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
         (root / 'large.bin').write_bytes(b'x' * (2 * 1024 * 1024))
         # Creating a symlink needs SeCreateSymbolicLinkPrivilege or Developer Mode on Windows;
         # skip this mode with a clear message instead of failing the whole run.
-        try:
-            (work / 'link').symlink_to('keep.txt')
-        except (OSError, NotImplementedError):
-            temporary.cleanup()
-            print('SKIP sftp: symlink creation is not permitted on this host')
-            continue
+        if mode == 'sftp':
+            try:
+                (work / 'link').symlink_to('keep.txt')
+            except (OSError, NotImplementedError):
+                temporary.cleanup()
+                listener.close()
+                print('SKIP sftp: symlink creation is not permitted on this host')
+                continue
+    if key_mode:
+        keyring = tempfile.TemporaryDirectory()
+        directory = Path(keyring.name)
+        client_key.write_private_key_file(str(directory / 'id_rsa'))
+        (directory / 'id_rsa.pub').write_text(client_pubkey + '\n', encoding='utf-8')
+        other_key.write_private_key_file(str(directory / 'id_other'))
+        # The encrypted variant must be the same authorised key, so the passphrase path is what
+        # is under test rather than the authorisation list.
+        client_key.write_private_key_file(str(directory / 'id_encrypted'), password=CLIENT_PASSPHRASE)
     def serve():
         transport = None
         connection = None
@@ -198,10 +249,16 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
             else:
                 transport = paramiko.Transport(connection)
                 transport.add_server_key(key)
-                if mode == 'sftp':
+                if temporary:
                     transport.set_subsystem_handler('sftp', paramiko.SFTPServer, SftpFixture, root)
                 transport.start_server(server=server)
                 while not stop.wait(0.02) and transport.is_active():
+                    try:
+                        shell = server.shells.get_nowait()
+                    except Empty:
+                        pass
+                    else:
+                        threading.Thread(target=echo_shell, args=(shell,), daemon=True).start()
                     if mode == 'remote-close' and transport.is_authenticated():
                         time.sleep(0.2)
                         transport.close()
@@ -224,9 +281,9 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
         subprocess.run(argument, check=True, timeout=30)
         if mode in ('reject', 'stall', 'refused'):
             assert server.attempts == 0 and server.key_attempts == 0, 'Credentials sent before trust approval'
-        elif mode in ('ok', 'bad', 'remote-close', 'sftp'):
+        elif mode in ('ok', 'bad', 'remote-close', 'sftp', 'terminal'):
             assert server.attempts == 1, 'Unexpected authentication attempt count'
-        elif mode == 'pubkey-ok' or mode == 'pubkey-encrypted':
+        elif mode in ('pubkey-ok', 'pubkey-encrypted', 'pubkey-terminal'):
             assert server.key_attempts >= 1 and server.attempts == 0, 'Key authentication did not reach the server'
         elif mode == 'pubkey-wrong':
             assert server.key_attempts == 1, 'Unexpected key attempt count'
@@ -234,6 +291,9 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
             # The server advertises password only; the key attempt is refused and no
             # password is offered by a key-only client.
             assert server.key_attempts >= 1 and server.attempts == 0, 'Unexpected attempt on password-only server'
+        if terminal_enabled:
+            assert server.pty_requests == [(b'xterm-256color', 42, 24)] + [(b'xterm-256color', 80, 24)] * 3
+            assert server.window_changes == [(120, 36)]
         if mode == 'sftp':
             expected = bytes(i % 251 for i in range(180000))
             assert (root / '文件 with spaces.bin').read_bytes() == expected
@@ -250,5 +310,4 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp',
         if thread: thread.join(timeout=2)
         if temporary: temporary.cleanup()
         if keyring: keyring.cleanup()
-print('All 6 SSH scenarios, 4 public key scenarios, and SFTP upload/download, '
-      'file management, failure and cancellation checks passed')
+print('SSH password and public key authentication, SFTP and PTY checks completed')
