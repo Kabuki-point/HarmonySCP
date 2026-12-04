@@ -32,6 +32,22 @@ void Erase(std::string &value) {
     }
     value.clear();
 }
+// Measured codes below come from libssh2 1.11.1; unrecognised values keep the raw
+// code so a failed login can still be diagnosed without exposing the key material.
+std::string KeyAuthMessage(int code) {
+    switch (code) {
+        case LIBSSH2_ERROR_PUBLICKEY_UNVERIFIED:
+            return "服务器不接受这把公钥，请确认对应公钥已加入服务器 authorized_keys";
+        case LIBSSH2_ERROR_AUTHENTICATION_FAILED:
+            // libssh2 1.11 returns this both when the server rejects an unknown key and
+            // when the username is wrong, so name the more likely cause first.
+            return "服务器拒绝该私钥：请确认公钥已加入服务器 authorized_keys，且用户名正确";
+        case LIBSSH2_ERROR_FILE:
+            return "私钥无法解析，请确认文件为未加密的 OpenSSH 或 PEM 私钥，且口令正确";
+        default:
+            return "密钥认证失败（错误码 " + std::to_string(code) + "），请确认服务器已启用公钥登录";
+    }
+}
 std::string Base64(const unsigned char *bytes, size_t size) {
     const char *table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -68,7 +84,8 @@ bool SshClient::Connect(const std::string &host, int port) {
     if (worker_.joinable()) worker_.join();
     cancelled_ = false;
     { std::lock_guard<std::mutex> lock(mutex_);
-      status_ = {"connecting", "正在连接服务器…", ""}; authenticate_ = false; Erase(password_); }
+      status_ = {"connecting", "正在连接服务器…", "", status_.connectionId + 1}; authenticate_ = false;
+      authMethod_ = AuthMethod::Password; Erase(password_); Erase(privateKey_); }
     LogState("connecting");
     worker_ = std::thread(&SshClient::Run, this, host, port);
     return true;
@@ -78,12 +95,79 @@ bool SshClient::Authenticate(const std::string &user, const std::string &passwor
     if (cancelled_ || status_.state != "verify" || authenticate_ || user.empty() || user.size() > 256 ||
         password.empty() || password.size() > 4096 || user.find('\0') != std::string::npos ||
         password.find('\0') != std::string::npos || fingerprint != status_.fingerprint) return false;
-    user_ = user; password_ = password; authenticate_ = true; return true;
+    user_ = user; password_ = password; authenticate_ = true; authMethod_ = AuthMethod::Password; return true;
+}
+bool SshClient::AuthenticateWithKey(const std::string &user, const std::string &privateKey,
+    const std::string &passphrase, const std::string &fingerprint) {
+    // The caller owns its buffers and must erase them; this method only erases its own copies.
+    // 64 KiB covers every supported OpenSSH/PEM key while bounding the copied buffer.
+    if (user.empty() || user.size() > 256 || user.find('\0') != std::string::npos ||
+        privateKey.empty() || privateKey.size() > 64 * 1024 || passphrase.size() > 4096 ||
+        passphrase.find('\0') != std::string::npos || fingerprint.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_ || status_.state != "verify" || authenticate_ || fingerprint != status_.fingerprint) return false;
+    user_ = user; privateKey_ = privateKey; password_ = passphrase;
+    authenticate_ = true; authMethod_ = AuthMethod::PublicKey; return true;
 }
 void SshClient::Disconnect() { if (running_) LogState("cancelling"); cancelled_ = true; }
+bool SshClient::StartTransfer(bool upload, int fd, const std::string &remotePath, uint32_t connectionId) {
+    if (remotePath.empty() || remotePath.front() != '/' || remotePath.back() == '/' ||
+        remotePath.size() > 4096 || remotePath.find('\0') != std::string::npos) return false;
+    const auto name = remotePath.substr(remotePath.rfind('/') + 1);
+    if (name == "." || name == "..") return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
+        transferStatus_.state == "running" || remoteStatus_.state == "running") return false;
+    auto request = std::make_unique<TransferRequest>(upload, remotePath);
+    request->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (request->fd < 0) return false;
+    transferCancelled_ = false;
+    transferStatus_ = {"running", upload ? "正在上传…" : "正在下载…"};
+    pendingTransfer_ = std::move(request);
+    return true;
+}
+
+void SshClient::CancelTransfer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (transferStatus_.state == "running") transferCancelled_ = true;
+}
+
+TransferStatus SshClient::GetTransferStatus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return transferStatus_;
+}
+
+bool SshClient::StartRemote(RemoteRequest request, uint32_t connectionId) {
+    const auto &path = request.path;
+    if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos) return false;
+    if (request.action == RemoteAction::List) {
+        if (path != "." && path.front() != '/') return false;
+    } else {
+        if (path.front() != '/') return false;
+        const auto parentLength = path.rfind('/') + 1;
+        if (!IsRemoteName(path.substr(parentLength))) return false;
+        if (request.action == RemoteAction::Rename &&
+            (!IsRemoteName(request.newName) || parentLength + request.newName.size() > 4096)) return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
+        transferStatus_.state == "running" || remoteStatus_.state == "running") return false;
+    pendingRemote_ = std::make_unique<RemoteRequest>(std::move(request));
+    remoteStatus_ = {"running", "", "", {}};
+    return true;
+}
+
+RemoteStatus SshClient::GetRemoteStatus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return remoteStatus_;
+}
+
 void SshClient::Run(std::string host, int port) {
     int fd = -1; LIBSSH2_SESSION *session = nullptr;
-    std::string password;
+    std::string password, key;
     try {
         static const int initialized = libssh2_init(0);
         if (initialized != 0) throw std::runtime_error("SSH 初始化失败");
@@ -142,28 +226,92 @@ void SshClient::Run(std::string host, int port) {
         const char *hash = libssh2_hostkey_hash(session, LIBSSH2_HOSTKEY_HASH_SHA256);
         if (!hash) throw std::runtime_error("无法获取服务器 SHA256 指纹，已停止连接");
         { std::lock_guard<std::mutex> lock(mutex_);
-          status_ = {"verify", "请通过可信渠道核对服务器指纹，再确认登录", "SHA256:" + Base64(reinterpret_cast<const unsigned char *>(hash), 32)}; }
+          status_ = {"verify", "请通过可信渠道核对服务器指纹，再确认登录",
+              "SHA256:" + Base64(reinterpret_cast<const unsigned char *>(hash), 32), status_.connectionId}; }
         LogState("verify");
         deadline = Clock::now() + std::chrono::seconds(120);
         std::string user;
+        AuthMethod method = AuthMethod::Password;
         while (true) {
             check(deadline);
             { std::lock_guard<std::mutex> lock(mutex_);
-              if (authenticate_) { user = user_; password.swap(password_); authenticate_ = false; break; } }
+              if (authenticate_) {
+                  user = user_; password.swap(password_); key.swap(privateKey_);
+                  method = authMethod_; authenticate_ = false; break;
+              } }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        Set("authenticating", "正在验证用户名和密码…");
-        rc = operation([&]() { return libssh2_userauth_password_ex(session, user.c_str(), user.size(), password.c_str(), password.size(), nullptr); });
-        Erase(password);
-        if (rc != 0) {
-            LogError("password-auth", rc);
-            throw std::runtime_error("密码认证失败（错误码 " + std::to_string(rc) + "）：请检查凭据及服务器是否启用密码登录");
+        if (method == AuthMethod::PublicKey) {
+            Set("authenticating", "正在验证私钥…");
+            // Passing no public key data makes libssh2 derive it from the private key.
+            rc = operation([&]() {
+                return libssh2_userauth_publickey_frommemory(session, user.c_str(), user.size(),
+                    nullptr, 0, key.c_str(), key.size(), password.empty() ? nullptr : password.c_str());
+            });
+            Erase(key);
+            Erase(password);
+            if (rc != 0) {
+                LogError("publickey-auth", rc);
+                throw std::runtime_error(KeyAuthMessage(rc));
+            }
+        } else {
+            Set("authenticating", "正在验证用户名和密码…");
+            rc = operation([&]() { return libssh2_userauth_password_ex(session, user.c_str(), user.size(), password.c_str(), password.size(), nullptr); });
+            Erase(password);
+            if (rc != 0) {
+                LogError("password-auth", rc);
+                throw std::runtime_error("密码认证失败（错误码 " + std::to_string(rc) + "）：请检查凭据及服务器是否启用密码登录");
+            }
         }
+        Erase(key);
         if (cancelled_) throw std::runtime_error("cancelled");
         Set("connected", "SSH 登录成功，连接已建立");
-        // No channels in phase one. Probe transport and send SSH keepalives.
         libssh2_keepalive_config(session, 1, 10);
         while (!cancelled_) {
+            std::unique_ptr<TransferRequest> request;
+            std::unique_ptr<RemoteRequest> remote;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                request = std::move(pendingTransfer_);
+                remote = std::move(pendingRemote_);
+            }
+            if (remote) {
+                RemoteStatus result;
+                auto outcome = RunSftpRemote(session, fd, *remote, [&]() { return cancelled_.load(); }, result);
+                result.state = outcome.state;
+                result.message = outcome.message;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!outcome.sessionUsable && !cancelled_) {
+                        status_.state = "error";
+                        status_.message = "远端操作期间连接中断，请重新连接";
+                    }
+                    remoteStatus_ = std::move(result);
+                }
+                if (!outcome.sessionUsable) break;
+                continue;
+            }
+            if (request) {
+                auto outcome = RunSftpTransfer(session, fd, *request,
+                    [&]() { return cancelled_ || transferCancelled_; },
+                    [&](uint64_t bytes, uint64_t total) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        transferStatus_.bytes = bytes;
+                        transferStatus_.total = total;
+                    });
+                request.reset();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!outcome.sessionUsable && !cancelled_) {
+                        status_.state = "error";
+                        status_.message = "文件传输期间连接中断，请重新连接";
+                    }
+                    transferStatus_.state = outcome.state;
+                    transferStatus_.message = outcome.message;
+                }
+                if (!outcome.sessionUsable) break;
+                continue;
+            }
             pollfd p{fd, POLLIN, 0}; poll(&p, 1, 100);
             char byte;
             if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) throw std::runtime_error("服务器连接已断开");
@@ -177,11 +325,22 @@ void SshClient::Run(std::string host, int port) {
         if (!cancelled_) Set("error", error.what());
     }
     Erase(password);
+    Erase(key);
     // Closing the transport first makes cleanup bounded even for an unresponsive peer.
     if (fd >= 0) shutdown(fd, SHUT_RDWR);
     if (session) libssh2_session_free(session);
     if (fd >= 0) close(fd);
-    { std::lock_guard<std::mutex> lock(mutex_); Erase(password_); authenticate_ = false;
+    { std::lock_guard<std::mutex> lock(mutex_); Erase(password_); Erase(privateKey_); authenticate_ = false;
+      pendingTransfer_.reset();
+      pendingRemote_.reset();
+      if (remoteStatus_.state == "running") {
+          remoteStatus_.state = cancelled_ ? "cancelled" : "failed";
+          remoteStatus_.message = "连接已断开，远端操作未执行";
+      }
+      if (transferStatus_.state == "running") {
+          transferStatus_.state = cancelled_ ? "cancelled" : "failed";
+          transferStatus_.message = cancelled_ ? "传输已取消" : "连接已断开，传输未完成";
+      }
       if (cancelled_) { status_.state = "idle"; status_.message = "连接已断开"; } }
     LogState(Status().state);
     running_ = false;

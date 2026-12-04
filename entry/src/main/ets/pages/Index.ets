@@ -1,4 +1,8 @@
 import ssh from 'libentry.so';
+import { SftpPanel } from '../components/SftpPanel';
+import { KeyAuthPanel, KeyMaterial } from '../components/KeyAuthPanel';
+
+type AuthMode = 'password' | 'key';
 
 @Entry
 @Component
@@ -12,8 +16,14 @@ struct Index {
   @State message: string = '填写服务器信息，开始安全连接';
   @State fingerprint: string = '';
   @State cancelling: boolean = false;
+  @State authMode: AuthMode = 'password';
+  @State keyReady: boolean = false;
+  @State keyResetToken: number = 0;
   private timer: number = -1;
   private lastNativeMessage: string = '';
+  // The key bytes stay out of responsive state and are cleared once the call returns.
+  private keyMaterial: KeyMaterial | undefined = undefined;
+  private keyPassphrase: string = '';
 
   aboutToAppear(): void {
     this.refresh();
@@ -24,6 +34,7 @@ struct Index {
     clearInterval(this.timer);
     ssh.disconnect();
     this.password = '';
+    this.dropKey();
   }
 
   onPageHide(): void {
@@ -46,9 +57,28 @@ struct Index {
     }
     this.lastNativeMessage = snapshot.message;
     // Clear credentials once when a connection ends, so retry input survives later polls.
+    // A failed key login also drops the selected key: silently reusing it is worse than
+    // asking the user to pick the file again.
     if (stateChanged && (this.state === 'connected' || this.state === 'error' || this.state === 'idle')) {
       this.password = '';
+      if (this.authMode === 'key' && this.keyReady) {
+        this.dropKey();
+      }
     }
+  }
+
+  /** Zero the key buffer and ask the panel to forget its selection. */
+  private dropKey(): void {
+    if (this.keyMaterial) {
+      const view = new Uint8Array(this.keyMaterial.data);
+      for (let i = 0; i < view.length; i++) {
+        view[i] = 0;
+      }
+      this.keyMaterial = undefined;
+    }
+    this.keyPassphrase = '';
+    this.keyReady = false;
+    this.keyResetToken = this.keyResetToken + 1;
   }
 
   private busy(): boolean {
@@ -62,8 +92,16 @@ struct Index {
       this.message = '端口应为 1–65535 的整数';
       return;
     }
-    if (this.username.trim().length === 0 || this.password.length === 0) {
-      this.message = '请输入用户名和密码';
+    if (this.username.trim().length === 0) {
+      this.message = '请输入用户名';
+      return;
+    }
+    if (this.authMode === 'password' && this.password.length === 0) {
+      this.message = '请输入密码';
+      return;
+    }
+    if (this.authMode === 'key' && !this.keyMaterial) {
+      this.message = '请选择私钥文件';
       return;
     }
     if (!ssh.connect(this.host.trim(), numericPort)) {
@@ -72,6 +110,32 @@ struct Index {
     }
     this.cancelling = false;
     this.refresh();
+  }
+
+  /** Send credentials for the confirmed fingerprint, using the selected method. */
+  private login(): void {
+    if (this.authMode === 'password') {
+      if (ssh.authenticate(this.username.trim(), this.password, this.fingerprint)) {
+        this.password = '';
+        this.state = 'authenticating';
+        this.message = '正在验证用户名和密码…';
+      } else {
+        this.cancel();
+      }
+      return;
+    }
+    const material = this.keyMaterial;
+    if (!material) {
+      this.message = '请先选择私钥文件';
+      return;
+    }
+    if (ssh.authenticateWithKey(this.username.trim(), material.data, this.keyPassphrase, this.fingerprint)) {
+      this.keyPassphrase = '';
+      this.state = 'authenticating';
+      this.message = '正在验证私钥…';
+    } else {
+      this.message = '无法使用该私钥，请重新选择';
+    }
   }
 
   private cancel(): void {
@@ -113,7 +177,7 @@ struct Index {
             Text('安全连接，从这里开始').fontSize(12).fontColor('#64748B')
           }.alignItems(HorizontalAlign.Start).margin({ left: 12 })
           Blank()
-          Text('MVP 01').fontSize(10).fontWeight(FontWeight.Bold).fontColor('#2563EB')
+          Text('MVP 02').fontSize(10).fontWeight(FontWeight.Bold).fontColor('#2563EB')
         }.width('100%').margin({ bottom: 28 })
 
         Column({ space: 8 }) {
@@ -128,7 +192,7 @@ struct Index {
           Row() {
             Text('服务器信息').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#0F172A')
             Blank()
-            Text('SSH / 密码认证').fontSize(11).fontColor('#64748B')
+            Text('SSH / ' + (this.authMode === 'password' ? '密码认证' : '私钥认证')).fontSize(11).fontColor('#64748B')
           }.width('100%')
           this.fieldLabel('服务器 IP 地址')
           TextInput({ placeholder: '例如 192.168.1.10 或 ::1', text: this.host })
@@ -142,10 +206,44 @@ struct Index {
           TextInput({ placeholder: '输入 SSH 用户名', text: this.username })
             .height(48).borderRadius(10).backgroundColor('#F1F5F9').enabled(this.nativeAvailable && !this.busy())
             .onChange((value: string) => this.username = value)
-          this.fieldLabel('密码')
-          TextInput({ placeholder: '密码仅用于本次连接', text: this.password }).type(InputType.Password)
-            .height(48).borderRadius(10).backgroundColor('#F1F5F9').enabled(this.nativeAvailable && !this.busy())
-            .onChange((value: string) => this.password = value)
+          this.fieldLabel('认证方式')
+          Row({ space: 8 }) {
+            Button('密码').layoutWeight(1).height(40).borderRadius(10)
+              .backgroundColor(this.authMode === 'password' ? '#2563EB' : '#E2E8F0')
+              .fontColor(this.authMode === 'password' ? Color.White : '#334155')
+              .enabled(!this.busy())
+              .onClick(() => {
+                if (this.authMode === 'password') return;
+                this.authMode = 'password';
+                this.dropKey();
+              })
+            Button('私钥').layoutWeight(1).height(40).borderRadius(10)
+              .backgroundColor(this.authMode === 'key' ? '#2563EB' : '#E2E8F0')
+              .fontColor(this.authMode === 'key' ? Color.White : '#334155')
+              .enabled(!this.busy())
+              .onClick(() => {
+                if (this.authMode === 'key') return;
+                this.authMode = 'key';
+                this.password = '';
+              })
+          }.width('100%').margin({ top: 4 })
+          if (this.authMode === 'password') {
+            this.fieldLabel('密码')
+            TextInput({ placeholder: '密码仅用于本次连接', text: this.password }).type(InputType.Password)
+              .height(48).borderRadius(10).backgroundColor('#F1F5F9').enabled(this.nativeAvailable && !this.busy())
+              .onChange((value: string) => this.password = value)
+          } else {
+            this.fieldLabel('私钥文件')
+            KeyAuthPanel({
+              interactive: this.nativeAvailable && !this.busy(),
+              resetToken: this.keyResetToken,
+              onKeyChanged: (material: KeyMaterial | undefined, passphrase: string) => {
+                this.keyMaterial = material;
+                this.keyPassphrase = passphrase;
+                this.keyReady = material !== undefined;
+              },
+            })
+          }
           if (!this.busy()) {
             Button(this.nativeAvailable ? '连接服务器' : '请在真机或模拟器上运行').width('100%').height(48).borderRadius(12)
               .backgroundColor('#2563EB').enabled(this.nativeAvailable)
@@ -165,20 +263,15 @@ struct Index {
             Text(this.fingerprint).fontSize(13).fontFamily('monospace').fontColor('#1D4ED8')
               .copyOption(CopyOptions.InApp).width('100%')
             Button('指纹一致，确认并登录').width('100%').backgroundColor('#2563EB')
-              .onClick(() => {
-                if (ssh.authenticate(this.username.trim(), this.password, this.fingerprint)) {
-                  this.password = '';
-                  this.state = 'authenticating';
-                  this.message = '正在验证用户名和密码…';
-                } else {
-                  this.cancel();
-                }
-              })
+              .onClick(() => this.login())
             Button('拒绝并断开').width('100%').backgroundColor('#E2E8F0').fontColor('#334155')
               .onClick(() => this.cancel())
           }.padding(22).width('100%').backgroundColor(Color.White).borderRadius(20).margin({ top: 16 })
         }
-        Text('第一阶段 · SSH 登录与连接管理\n支持 IPv4 / IPv6 · 不保存密码 · 指纹确认限时 2 分钟')
+        if (this.nativeAvailable) {
+          SftpPanel({ connected: this.state === 'connected' && !this.cancelling })
+        }
+        Text('SSH 登录与 SFTP 远程文件管理\n支持 IPv4 / IPv6 · 不保存密码或私钥 · 指纹确认限时 2 分钟')
           .fontSize(11).lineHeight(19).fontColor('#64748B').textAlign(TextAlign.Center).margin({ top: 24, bottom: 24 })
       }.width('100%').padding({ left: 20, right: 20, top: 28 })
     }.width('100%').height('100%').backgroundColor('#F8FAFC').align(Alignment.Top)
