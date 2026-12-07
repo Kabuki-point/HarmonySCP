@@ -3,6 +3,7 @@ import { SftpPanel } from '../components/SftpPanel';
 import { KeyAuthPanel, KeyMaterial } from '../components/KeyAuthPanel';
 import { TerminalPage } from './TerminalPage';
 import { MonitorPanel } from '../components/MonitorPanel';
+import { AssistantPanel } from '../components/AssistantPanel';
 import { monitorStore } from '../ops/MonitorStore';
 import { OPS_VERSION } from '../ops/OpsRelease';
 
@@ -326,6 +327,9 @@ struct Index {
         if (this.state === 'connected' && !this.cancelling) {
           Button('打开终端').width('100%').margin({ top: 16 }).onClick(() => this.openTerminal())
           Button('主机监控').width('100%').margin({ top: 12 }).onClick(() => this.opsView = 'monitor')
+          if (OPS_VERSION >= 2) {
+            Button('问运维助手').width('100%').margin({ top: 12 }).onClick(() => this.opsView = 'assistant')
+          }
         }
         if (this.nativeAvailable) {
           SftpPanel({ connected: this.state === 'connected' && !this.cancelling })
@@ -353,10 +357,17 @@ struct Index {
             })
             Row({ space: 8 }) {
               Button('监控').layoutWeight(1).onClick(() => this.opsView = 'monitor')
+              if (OPS_VERSION >= 2) {
+                Button('运维助手').layoutWeight(1).onClick(() => this.opsView = 'assistant')
+              }
             }.width('100%')
             if (this.opsView === 'monitor') {
               MonitorPanel({ connectionId: this.connectionId, host: this.opsHost(),
-                fingerprint: this.fingerprint, active: true })
+                fingerprint: this.fingerprint, active: true, assistantEnabled: OPS_VERSION >= 2,
+                onAsk: () => this.opsView = 'assistant' })
+            } else if (this.opsView === 'assistant' && OPS_VERSION >= 2) {
+              AssistantPanel({ connectionId: this.connectionId, host: this.opsHost(), fingerprint: this.fingerprint,
+                allowRecovery: false })
             }
           }.width('100%').padding(16)
         }.width('100%').height('100%').backgroundColor('#F8FAFC')
