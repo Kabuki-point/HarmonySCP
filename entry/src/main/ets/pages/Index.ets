@@ -4,6 +4,7 @@ import { KeyAuthPanel, KeyMaterial } from '../components/KeyAuthPanel';
 import { TerminalPage } from './TerminalPage';
 import { MonitorPanel } from '../components/MonitorPanel';
 import { AssistantPanel } from '../components/AssistantPanel';
+import { RecoveryPanel } from '../components/RecoveryPanel';
 import { monitorStore } from '../ops/MonitorStore';
 import { OPS_VERSION } from '../ops/OpsRelease';
 
@@ -27,6 +28,7 @@ struct Index {
   @State private terminalConnectionId: number = 0;
   @State private connectionId: number = 0;
   @State private opsView: string = 'files';
+  @State private suggestedService: string = '';
   private timer: number = -1;
   private lastNativeMessage: string = '';
   // The key bytes stay out of responsive state and are cleared once the call returns.
@@ -93,6 +95,7 @@ struct Index {
     } else if (this.connectionId !== 0) {
       this.connectionId = 0;
       this.opsView = 'files';
+      this.suggestedService = '';
       monitorStore.stop();
       monitorStore.setContext(0, '', '');
     }
@@ -360,6 +363,9 @@ struct Index {
               if (OPS_VERSION >= 2) {
                 Button('运维助手').layoutWeight(1).onClick(() => this.opsView = 'assistant')
               }
+              if (OPS_VERSION >= 3) {
+                Button('故障处置').layoutWeight(1).onClick(() => this.opsView = 'recovery')
+              }
             }.width('100%')
             if (this.opsView === 'monitor') {
               MonitorPanel({ connectionId: this.connectionId, host: this.opsHost(),
@@ -367,7 +373,15 @@ struct Index {
                 onAsk: () => this.opsView = 'assistant' })
             } else if (this.opsView === 'assistant' && OPS_VERSION >= 2) {
               AssistantPanel({ connectionId: this.connectionId, host: this.opsHost(), fingerprint: this.fingerprint,
-                allowRecovery: false })
+                allowRecovery: OPS_VERSION >= 3,
+                onRecoverySuggested: (service: string) => {
+                  if (OPS_VERSION < 3) return;
+                  this.suggestedService = service;
+                  this.opsView = 'recovery';
+                } })
+            } else if (this.opsView === 'recovery' && OPS_VERSION >= 3) {
+              RecoveryPanel({ connectionId: this.connectionId, host: this.opsHost(), fingerprint: this.fingerprint,
+                suggestedService: this.suggestedService })
             }
           }.width('100%').padding(16)
         }.width('100%').height('100%').backgroundColor('#F8FAFC')
