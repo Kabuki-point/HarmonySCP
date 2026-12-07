@@ -13,6 +13,7 @@
 - [SFTP 单文件传输验证](validation/sftp-validation.md)
 - [SSH 终端与 Phone 验证](validation/terminal-phone-validation.md)
 - [第三方依赖来源与许可证](../third_party/NOTICE.md)
+- [SSH 运维助手 V1 / V2 / V3 分版与验收](validation/ssh-ops-delivery.md)
 
 ## Agent 改动记录
 
@@ -41,4 +42,5 @@
 - [2026-11-15 / 01：SSH 公钥认证（第二批：UI 与设备端实测）](changes/2026-11-15-01-ssh-key-auth-ui.md)
 - [2026-12-03 / 01：验证 SSH 终端分支并修复测试服务](changes/2026-12-03-01-termark-phone-verification.md)
 - [2026-12-04 / 01：整合 SSH、SFTP 和终端基线](changes/2026-12-04-01-core-branch-integration.md)
+- [2026-12-07 / 01：SSH 监控、只读助手与服务恢复分版实现](changes/2026-12-07-01-ssh-ops-delivery.md)
 - [新改动记录模板](changes/TEMPLATE.md)
