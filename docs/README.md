@@ -15,6 +15,12 @@
 - [第三方依赖来源与许可证](../third_party/NOTICE.md)
 - [SSH 运维助手 V1 / V2 / V3 分版与验收](validation/ssh-ops-delivery.md)
 
+## 前端与接口交接
+
+- [前端交接、组件与业务接口](api/README.md)
+- [Native 全部接口、参数和状态](api/native.md)
+- [模型系统提示词、工具 Schema 与调用契约](api/assistant-prompt.md)
+
 ## Agent 改动记录
 
 按任务新增文件，按时间和同日序号排列；具体要求见根目录 AGENTS.md。
@@ -43,4 +49,5 @@
 - [2026-12-03 / 01：验证 SSH 终端分支并修复测试服务](changes/2026-12-03-01-termark-phone-verification.md)
 - [2026-12-04 / 01：整合 SSH、SFTP 和终端基线](changes/2026-12-04-01-core-branch-integration.md)
 - [2026-12-07 / 01：SSH 监控、只读助手与服务恢复分版实现](changes/2026-12-07-01-ssh-ops-delivery.md)
+- [2026-12-07 / 02：前端接口交接与模型提示词核对](changes/2026-12-07-02-frontend-api-handoff.md)
 - [新改动记录模板](changes/TEMPLATE.md)
