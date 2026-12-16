@@ -192,6 +192,103 @@ void TestTerminal(SshClient &client) {
     WaitTerminal(client, id, "closed", output);
 }
 
+ExecStatus WaitExec(SshClient &client) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto result = client.GetExecStatus();
+        if (result.state != "running") return result;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    throw std::runtime_error("Timed out waiting for exec");
+}
+
+void TestOps(SshClient &client, const std::string &mode) {
+    const auto connection = client.Status();
+    const auto id = connection.connectionId;
+    Require(!client.StartExec("shell", "id", 1, id), "Arbitrary command accepted");
+    Require(!client.StartExec("monitor", "", 1, id - 1), "Stale exec accepted");
+    Require(!client.StartExec("monitor", "", 0, id), "Zero request id accepted");
+    Require(!client.StartExec("service", "fixture.service;id", 1, id), "Service shell injection accepted");
+    Require(!client.StartExec("logs", "../fixture.service", 1, id), "Service path accepted");
+    Require(!client.StartExec("health", "http://example.com:80/", 1, id), "External health URL accepted");
+    Require(!client.StartExec("health", "http://127.0.0.1:65536/", 1, id), "Invalid health port accepted");
+    Require(!client.StartExec("health", "http://127.0.0.1:80/';id", 1, id), "Health shell injection accepted");
+    Require(client.StartExec("monitor", "", 1, id), "Monitor exec rejected");
+    Require(!client.StartExec("disks", "", 2, id), "Concurrent exec accepted");
+    Require(!client.StartRemote({RemoteAction::List, ".", ""}, id), "SFTP accepted during exec");
+    Require(!client.TerminalCommand("open", "", 80, 24, id), "PTY accepted during exec");
+    auto result = WaitExec(client);
+    Require(result.requestId == 1 && result.connectionId == id && result.sampledAt > 0, "Exec identity/time missing");
+    if (mode != "ops") {
+        Require(result.state == "failed" && result.output.empty(), "Failed exec returned sample data");
+        if (mode == "ops-denied") Require(result.message.find("SFTP") != std::string::npos, "Exec denial unclear");
+        if (mode == "ops-timeout") Require(result.message.find("超时") != std::string::npos, "Timeout unclear");
+        if (mode == "ops-overflow") Require(result.message.find("64 KiB") != std::string::npos, "Output limit unclear");
+        return;
+    }
+    Require(result.state == "done" && result.exitCode == 0 && result.output.find("__CPU__") != std::string::npos,
+        "Monitor sections missing");
+    auto run = [&](const std::string &kind, const std::string &argument, uint32_t requestId) {
+        Require(client.StartExec(kind, argument, requestId, id), "Read-only tool rejected");
+        return WaitExec(client);
+    };
+    Require(run("disks", "", 2).output.find("/data") != std::string::npos, "Second mount missing");
+    result = run("processes", "", 3);
+    Require(result.output.find("__CPU_PROCESSES__") != std::string::npos &&
+        result.output.find("__MEMORY_PROCESSES__") != std::string::npos, "Process rankings missing");
+    result = run("service", "fixture.service", 4);
+    Require(result.state == "done" && result.output.find("ActiveState=inactive") != std::string::npos,
+        "Stopped service evidence missing");
+    Require(!client.ConfigureRecovery("bad;id.service", id), "Unsafe recovery service accepted");
+    Require(!client.ConfigureRecovery("fixture.service", id - 1), "Stale allowlist accepted");
+    Require(client.PrepareRecovery("fixture.service", connection.fingerprint, id).empty(), "Unconfigured recovery accepted");
+    Require(client.ConfigureRecovery("fixture.service", id), "Recovery allowlist rejected");
+    Require(client.PrepareRecovery("other.service", connection.fingerprint, id).empty(), "Unlisted service accepted");
+    Require(client.PrepareRecovery("fixture.service", "SHA256:wrong", id).empty(), "Wrong fingerprint accepted");
+    const auto token = client.PrepareRecovery("fixture.service", connection.fingerprint, id);
+    Require(!token.empty(), "Confirmation token missing");
+    Require(!client.StartRecovery(token, 5, id - 1), "Stale confirmation accepted");
+    Require(client.StartRecovery(token, 5, id), "Confirmed recovery rejected");
+    Require(!client.StartRecovery(token, 5, id), "Duplicate confirmation replayed");
+    result = WaitExec(client);
+    Require(result.state == "done" && result.output.find("start_requested") != std::string::npos,
+        "Recovery did not start fixture");
+    result = run("service", "fixture.service", 6);
+    Require(result.output.find("ActiveState=active") != std::string::npos, "Post-recovery state missing");
+    const auto activeToken = client.PrepareRecovery("fixture.service", connection.fingerprint, id);
+    Require(client.StartRecovery(activeToken, 7, id), "Active precheck rejected");
+    Require(WaitExec(client).output.find("already_active") != std::string::npos, "Active service was not skipped");
+    const auto revokedToken = client.PrepareRecovery("fixture.service", connection.fingerprint, id);
+    Require(client.ConfigureRecovery("", id), "Allowlist revoke failed");
+    Require(!client.StartRecovery(revokedToken, 8, id), "Revoked confirmation accepted");
+    Require(run("health", "http://127.0.0.1:8080/health", 9).output == "200\n", "Health code differs");
+    result = run("logs", "fixture.service", 10);
+    Require(result.state == "failed" && result.output.find("insufficient permissions") != std::string::npos,
+        "Journal permission evidence missing");
+    result = run("service", "unsupported.service", 11);
+    Require(result.state == "failed" && result.message.find("systemd") != std::string::npos,
+        "Unsupported systemd evidence missing");
+
+    // Sampling must release the same session for file management and interactive terminal.
+    Require(RunRemote(client, RemoteAction::List, ".").path == "/work", "SFTP failed after sampling");
+    std::string output;
+    Require(client.TerminalCommand("open", "", 80, 24, id), "PTY rejected after sampling");
+    WaitTerminal(client, id, "open", output, "fixture-ready\r\n");
+    Require(!client.StartExec("monitor", "", 12, id), "Sampling accepted during PTY");
+    Require(client.TerminalCommand("write", "still-usable\r", 0, 0, id), "Terminal input failed after sampling");
+    WaitTerminal(client, id, "open", output, "still-usable\r");
+    Require(client.TerminalCommand("close", "", 0, 0, id), "PTY close rejected after sampling");
+    WaitTerminal(client, id, "closed", output);
+
+    Require(client.StartExec("logs", "slow.service", 13, id), "Cancel fixture rejected");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    client.CancelExec(12, id); // Cancellation is scoped to both request and connection.
+    Require(client.GetExecStatus().state == "running", "Stale cancellation affected another request");
+    client.CancelExec(13, id);
+    result = WaitExec(client);
+    Require(result.state == "cancelled" && result.output.empty(), "Cancellation exposed partial evidence");
+}
+
 int main(int argc, char **argv) {
     try {
         Require(argc >= 4, "port mode fingerprint required");
@@ -208,6 +305,7 @@ int main(int argc, char **argv) {
         Require(!client.AuthenticateWithKey("", "key", "", "SHA256:fake"), "Empty user accepted");
         Require(!client.TerminalCommand("open", "", 80, 24, client.Status().connectionId),
             "PTY opened before authentication");
+        Require(!client.StartExec("monitor", "", 1, client.Status().connectionId), "Exec before authentication accepted");
         Require(client.Connect("127.0.0.1", port), "Connect rejected");
         Require(!client.Connect("127.0.0.1", port), "Duplicate connection accepted");
         if (mode == "stall") {
@@ -254,6 +352,7 @@ int main(int argc, char **argv) {
                     else {
                         if (mode == "sftp") TestSftp(client);
                         if (mode == "terminal") TestTerminal(client);
+                        if (mode.rfind("ops", 0) == 0) TestOps(client, mode);
                         client.Disconnect();
                         Wait(client, "idle", 1000);
                     }

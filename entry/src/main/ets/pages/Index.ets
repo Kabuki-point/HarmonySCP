@@ -2,6 +2,11 @@ import ssh from 'libentry.so';
 import { SftpPanel } from '../components/SftpPanel';
 import { KeyAuthPanel, KeyMaterial } from '../components/KeyAuthPanel';
 import { TerminalPage } from './TerminalPage';
+import { MonitorPanel } from '../components/MonitorPanel';
+import { AssistantPanel } from '../components/AssistantPanel';
+import { RecoveryPanel } from '../components/RecoveryPanel';
+import { monitorStore } from '../ops/MonitorStore';
+import { OPS_VERSION } from '../ops/OpsRelease';
 
 type AuthMode = 'password' | 'key';
 
@@ -21,6 +26,9 @@ struct Index {
   @State keyReady: boolean = false;
   @State keyResetToken: number = 0;
   @State private terminalConnectionId: number = 0;
+  @State private connectionId: number = 0;
+  @State private opsView: string = 'files';
+  @State private suggestedService: string = '';
   private timer: number = -1;
   private lastNativeMessage: string = '';
   // The key bytes stay out of responsive state and are cleared once the call returns.
@@ -34,6 +42,8 @@ struct Index {
 
   aboutToDisappear(): void {
     clearInterval(this.timer);
+    monitorStore.stop();
+    monitorStore.setContext(0, '', '');
     ssh.disconnect();
     this.password = '';
     this.dropKey();
@@ -44,9 +54,16 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.terminalConnectionId === 0) return false;
-    this.closeTerminal();
-    return true;
+    if (this.terminalConnectionId !== 0) {
+      this.closeTerminal();
+      return true;
+    }
+    if (this.opsView !== 'files') {
+      monitorStore.stop();
+      this.opsView = 'files';
+      return true;
+    }
+    return false;
   }
 
   private openTerminal(): void {
@@ -72,6 +89,16 @@ struct Index {
     this.nativeAvailable = snapshot.nativeAvailable;
     this.state = snapshot.state;
     this.fingerprint = snapshot.fingerprint;
+    if (snapshot.state === 'connected' && !this.cancelling) {
+      this.connectionId = snapshot.connectionId;
+      monitorStore.setContext(snapshot.connectionId, this.opsHost(), snapshot.fingerprint);
+    } else if (this.connectionId !== 0) {
+      this.connectionId = 0;
+      this.opsView = 'files';
+      this.suggestedService = '';
+      monitorStore.stop();
+      monitorStore.setContext(0, '', '');
+    }
     if (this.state === 'idle' || this.state === 'error' || this.state === 'preview') {
       this.cancelling = false;
     }
@@ -107,6 +134,11 @@ struct Index {
 
   private busy(): boolean {
     return this.nativeAvailable && this.state !== 'idle' && this.state !== 'error';
+  }
+
+  private opsHost(): string {
+    const address = this.host.includes(':') ? '[' + this.host.trim() + ']' : this.host.trim();
+    return this.username.trim() + '@' + address + ':' + this.port;
   }
 
   private connect(): void {
@@ -165,6 +197,8 @@ struct Index {
   private cancel(): void {
     if (!this.nativeAvailable) return;
     ssh.disconnect();
+    monitorStore.stop();
+    this.opsView = 'files';
     this.password = '';
     this.cancelling = true;
     this.message = '正在断开连接…';
@@ -295,6 +329,10 @@ struct Index {
         }
         if (this.state === 'connected' && !this.cancelling) {
           Button('打开终端').width('100%').margin({ top: 16 }).onClick(() => this.openTerminal())
+          Button('主机监控').width('100%').margin({ top: 12 }).onClick(() => this.opsView = 'monitor')
+          if (OPS_VERSION >= 2) {
+            Button('问运维助手').width('100%').margin({ top: 12 }).onClick(() => this.opsView = 'assistant')
+          }
         }
         if (this.nativeAvailable) {
           SftpPanel({ connected: this.state === 'connected' && !this.cancelling })
@@ -311,7 +349,43 @@ struct Index {
       Column() {
         this.connectionView()
       }.width('100%').height('100%')
-        .visibility(this.terminalConnectionId === 0 ? Visibility.Visible : Visibility.None)
+        .visibility(this.terminalConnectionId === 0 && this.opsView === 'files' ? Visibility.Visible : Visibility.None)
+
+      if (this.connectionId !== 0 && this.opsView !== 'files') {
+        Scroll() {
+          Column({ space: 14 }) {
+            Button('返回终端与文件').width('100%').onClick(() => {
+              monitorStore.stop();
+              this.opsView = 'files';
+            })
+            Row({ space: 8 }) {
+              Button('监控').layoutWeight(1).onClick(() => this.opsView = 'monitor')
+              if (OPS_VERSION >= 2) {
+                Button('运维助手').layoutWeight(1).onClick(() => this.opsView = 'assistant')
+              }
+              if (OPS_VERSION >= 3) {
+                Button('故障处置').layoutWeight(1).onClick(() => this.opsView = 'recovery')
+              }
+            }.width('100%')
+            if (this.opsView === 'monitor') {
+              MonitorPanel({ connectionId: this.connectionId, host: this.opsHost(),
+                fingerprint: this.fingerprint, active: true, assistantEnabled: OPS_VERSION >= 2,
+                onAsk: () => this.opsView = 'assistant' })
+            } else if (this.opsView === 'assistant' && OPS_VERSION >= 2) {
+              AssistantPanel({ connectionId: this.connectionId, host: this.opsHost(), fingerprint: this.fingerprint,
+                allowRecovery: OPS_VERSION >= 3,
+                onRecoverySuggested: (service: string) => {
+                  if (OPS_VERSION < 3) return;
+                  this.suggestedService = service;
+                  this.opsView = 'recovery';
+                } })
+            } else if (this.opsView === 'recovery' && OPS_VERSION >= 3) {
+              RecoveryPanel({ connectionId: this.connectionId, host: this.opsHost(), fingerprint: this.fingerprint,
+                suggestedService: this.suggestedService })
+            }
+          }.width('100%').padding(16)
+        }.width('100%').height('100%').backgroundColor('#F8FAFC')
+      }
 
       if (this.terminalConnectionId !== 0) {
         TerminalPage({

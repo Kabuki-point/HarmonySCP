@@ -86,6 +86,10 @@ bool SshClient::Connect(const std::string &host, int port) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         terminal_ = TerminalState{};
+        execStatus_ = ExecStatus{};
+        pendingExec_.reset();
+        recoveryService_.clear();
+        recoveryToken_.clear();
         status_ = {"connecting", "正在连接服务器…", "", status_.connectionId + 1};
         authenticate_ = false;
         authMethod_ = AuthMethod::Password;
@@ -117,7 +121,14 @@ bool SshClient::AuthenticateWithKey(const std::string &user, const std::string &
     user_ = user; privateKey_ = privateKey; password_ = passphrase;
     authenticate_ = true; authMethod_ = AuthMethod::PublicKey; return true;
 }
-void SshClient::Disconnect() { if (running_) LogState("cancelling"); cancelled_ = true; }
+void SshClient::Disconnect() {
+    if (running_) LogState("cancelling");
+    cancelled_ = true;
+    std::lock_guard<std::mutex> lock(mutex_);
+    recoveryService_.clear();
+    recoveryToken_.clear();
+    execStatus_.output.clear();
+}
 bool SshClient::StartTransfer(bool upload, int fd, const std::string &remotePath, uint32_t connectionId) {
     if (remotePath.empty() || remotePath.front() != '/' || remotePath.back() == '/' ||
         remotePath.size() > 4096 || remotePath.find('\0') != std::string::npos) return false;
@@ -126,7 +137,8 @@ bool SshClient::StartTransfer(bool upload, int fd, const std::string &remotePath
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
-        transferStatus_.state == "running" || remoteStatus_.state == "running" || terminal_.active) return false;
+        transferStatus_.state == "running" || remoteStatus_.state == "running" || terminal_.active ||
+        execStatus_.state == "running") return false;
     auto request = std::make_unique<TransferRequest>(upload, remotePath);
     request->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (request->fd < 0) return false;
@@ -160,7 +172,8 @@ bool SshClient::StartRemote(RemoteRequest request, uint32_t connectionId) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
-        transferStatus_.state == "running" || remoteStatus_.state == "running" || terminal_.active) return false;
+        transferStatus_.state == "running" || remoteStatus_.state == "running" || terminal_.active ||
+        execStatus_.state == "running") return false;
     pendingRemote_ = std::make_unique<RemoteRequest>(std::move(request));
     remoteStatus_ = {"running", "", "", {}};
     return true;
@@ -169,6 +182,78 @@ bool SshClient::StartRemote(RemoteRequest request, uint32_t connectionId) {
 RemoteStatus SshClient::GetRemoteStatus() {
     std::lock_guard<std::mutex> lock(mutex_);
     return remoteStatus_;
+}
+
+bool SshClient::StartExec(const std::string &kind, const std::string &argument,
+    uint32_t requestId, uint32_t connectionId) {
+    std::string command;
+    if (!requestId || !BuildReadCommand(kind, argument, command)) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
+        terminal_.active || transferStatus_.state == "running" || remoteStatus_.state == "running" ||
+        execStatus_.state == "running") return false;
+    execCancelled_ = false;
+    execStatus_ = {"running", "正在通过当前 SSH 账号检查…", "", -1, requestId, connectionId, 0};
+    pendingExec_ = std::make_unique<ExecRequest>(ExecRequest{command, requestId, connectionId, false});
+    return true;
+}
+
+void SshClient::CancelExec(uint32_t requestId, uint32_t connectionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (execStatus_.state == "running" && execStatus_.requestId == requestId &&
+        execStatus_.connectionId == connectionId) execCancelled_ = true;
+}
+
+ExecStatus SshClient::GetExecStatus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return execStatus_;
+}
+
+bool SshClient::ConfigureRecovery(const std::string &service, uint32_t connectionId) {
+    if (!service.empty() && !IsServiceName(service)) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId) return false;
+    recoveryService_ = service;
+    recoveryToken_.clear();
+    return true;
+}
+
+std::string SshClient::PrepareRecovery(const std::string &service, const std::string &fingerprint,
+    uint32_t connectionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    recoveryToken_.clear();
+    if (cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
+        service.empty() || service != recoveryService_ || fingerprint != status_.fingerprint ||
+        execStatus_.state == "running") return "";
+    // The unpredictable token grants one fixed start on this verified connection for 60s.
+    unsigned char bytes[24];
+    const int randomFd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (randomFd < 0) return "";
+    const ssize_t count = read(randomFd, bytes, sizeof(bytes));
+    close(randomFd);
+    if (count != static_cast<ssize_t>(sizeof(bytes))) return "";
+    const char hex[] = "0123456789abcdef";
+    for (const auto byte : bytes) {
+        recoveryToken_ += hex[byte >> 4];
+        recoveryToken_ += hex[byte & 15];
+    }
+    recoveryExpires_ = Clock::now() + std::chrono::seconds(60);
+    return recoveryToken_;
+}
+
+bool SshClient::StartRecovery(const std::string &token, uint32_t requestId, uint32_t connectionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!requestId || token.empty() || token != recoveryToken_ || Clock::now() >= recoveryExpires_ ||
+        cancelled_ || status_.state != "connected" || status_.connectionId != connectionId ||
+        recoveryService_.empty() || terminal_.active || transferStatus_.state == "running" ||
+        remoteStatus_.state == "running" || execStatus_.state == "running") return false;
+    const std::string command = BuildRecoveryCommand(recoveryService_);
+    if (command.empty()) return false;
+    recoveryToken_.clear(); // Consume under the same lock as scheduling: double taps cannot replay.
+    execCancelled_ = false;
+    execStatus_ = {"running", "正在执行已确认的服务恢复；断线后请查询状态", "", -1, requestId, connectionId, 0};
+    pendingExec_ = std::make_unique<ExecRequest>(ExecRequest{command, requestId, connectionId, true});
+    return true;
 }
 
 void SshClient::Run(std::string host, int port) {
@@ -277,11 +362,13 @@ void SshClient::Run(std::string host, int port) {
             bool terminalActive;
             std::unique_ptr<TransferRequest> request;
             std::unique_ptr<RemoteRequest> remote;
+            std::unique_ptr<ExecRequest> exec;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 terminalActive = terminal_.active;
                 request = std::move(pendingTransfer_);
                 remote = std::move(pendingRemote_);
+                exec = std::move(pendingExec_);
             }
             if (terminalActive) {
                 RunTerminal(session, fd, terminal_, mutex_, cancelled_);
@@ -324,6 +411,24 @@ void SshClient::Run(std::string host, int port) {
                 if (!outcome.sessionUsable) break;
                 continue;
             }
+            if (exec) {
+                ExecStatus result;
+                const bool usable = RunExec(session, fd, *exec, [&]() { return cancelled_ || execCancelled_; }, result);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (cancelled_) {
+                        result.output.clear();
+                        result.state = "cancelled";
+                    }
+                    execStatus_ = std::move(result);
+                    if (!usable && !cancelled_) {
+                        status_.state = "error";
+                        status_.message = "运维检查通道中断，请重连；已提交的处置不会自动重放";
+                    }
+                }
+                if (!usable) break;
+                continue;
+            }
             pollfd p{fd, POLLIN, 0}; poll(&p, 1, 100);
             char byte;
             if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) throw std::runtime_error("服务器连接已断开");
@@ -350,6 +455,14 @@ void SshClient::Run(std::string host, int port) {
       Erase(terminal_.input);
       pendingTransfer_.reset();
       pendingRemote_.reset();
+      pendingExec_.reset();
+      recoveryService_.clear();
+      recoveryToken_.clear();
+      execStatus_.output.clear();
+      if (execStatus_.state == "running") {
+          execStatus_.state = cancelled_ ? "cancelled" : "failed";
+          execStatus_.message = "SSH 已断开，检查或处置结果待核实；重连后先查询状态";
+      }
       if (remoteStatus_.state == "running") {
           remoteStatus_.state = cancelled_ ? "cancelled" : "failed";
           remoteStatus_.message = "连接已断开，远端操作未执行";
@@ -371,6 +484,7 @@ bool SshClient::TerminalCommand(const std::string &action, const std::string &da
     const bool validSize = cols >= 2 && cols <= 500 && rows >= 2 && rows <= 300;
     if (action == "open") {
         if (terminal_.active || transferStatus_.state == "running" || remoteStatus_.state == "running" ||
+            execStatus_.state == "running" ||
             !validSize) return false;
         terminal_ = TerminalState{};
         terminal_.active = true;
