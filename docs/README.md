@@ -14,6 +14,7 @@
 - [SSH 终端与 Phone 验证](validation/terminal-phone-validation.md)
 - [第三方依赖来源与许可证](../third_party/NOTICE.md)
 - [SSH 运维助手 V1 / V2 / V3 分版与验收](validation/ssh-ops-delivery.md)
+- [SSH 运维助手模拟器验收（2026-12-17）](validation/ssh-ops-delivery-emulator.md)
 
 ## 前端与接口交接
 
