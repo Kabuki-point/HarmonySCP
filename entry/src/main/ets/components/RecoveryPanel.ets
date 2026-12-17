@@ -40,6 +40,7 @@ export struct RecoveryPanel {
   @State records: RecoveryRecord[] = [];
   private controller: RecoveryController | undefined = undefined;
   private alive: boolean = false;
+  @State private ready: boolean = false;
 
   aboutToAppear(): void {
     this.alive = true;
@@ -49,6 +50,7 @@ export struct RecoveryPanel {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.ready = false;
     this.controller?.dispose();
     this.controller = undefined;
   }
@@ -68,7 +70,9 @@ export struct RecoveryPanel {
       this.controller = new RecoveryController(this.connectionId, this.host, this.fingerprint, journal,
         (view: RecoveryView) => { if (this.alive) this.view = view; });
       this.view = this.controller.snapshot();
+      this.ready = true;
     } catch {
+      this.ready = false;
       if (this.alive) this.view = { state: 'failed', message: '无法读取处置记录。为保留执行记录，本次不允许提交操作。',
         service: '', before: '', after: '', expiresAt: 0 };
     }
@@ -92,7 +96,7 @@ export struct RecoveryPanel {
         .enabled(!this.busy() && this.view.state !== 'confirm')
         .onChange((value: string) => this.healthUrl = value.trim())
       Text('健康检查从服务器本机发起。未配置时仅确认服务状态。').fontSize(12).fontColor('#64748B')
-      Button('指定该服务并生成恢复建议').width('100%').enabled(this.controller !== undefined && !this.busy())
+      Button('指定该服务并生成恢复建议').width('100%').enabled(this.ready && !this.busy())
         .onClick(() => this.controller?.propose(this.service, this.healthUrl))
       Text(this.view.message).fontSize(14).lineHeight(22).width('100%')
       if (this.view.before !== '') {

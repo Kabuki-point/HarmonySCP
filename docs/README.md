@@ -51,4 +51,5 @@
 - [2026-12-07 / 01：SSH 监控、只读助手与服务恢复分版实现](changes/2026-12-07-01-ssh-ops-delivery.md)
 - [2026-12-07 / 02：前端接口交接与模型提示词核对](changes/2026-12-07-02-frontend-api-handoff.md)
 - [2026-12-16 / 01：将 SSH 运维助手合入主线](changes/2026-12-16-01-main-merge-ssh-ops-delivery.md)
+- [2026-12-17 / 01：修复恢复面板按钮始终禁用](changes/2026-12-17-01-recovery-panel-button.md)
 - [新改动记录模板](changes/TEMPLATE.md)
