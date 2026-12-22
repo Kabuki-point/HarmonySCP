@@ -16,12 +16,15 @@
 - [SSH 运维助手 V1 / V2 / V3 分版与验收](validation/ssh-ops-delivery.md)
 - [SSH 运维助手模拟器验收（2026-12-17）](validation/ssh-ops-delivery-emulator.md)
 - [可信服务器注册列表模拟器验收（2026-12-22）](validation/trusted-servers.md)
+- [课程最终交付差距与收尾优先级（2026-12-22）](validation/course-final-readiness.md)
+- [外部 Agent 部署、真实模型与自动闭环验证（2026-12-22）](validation/external-agent.md)
 
 ## 前端与接口交接
 
 - [前端交接、组件与业务接口](api/README.md)
 - [Native 全部接口、参数和状态](api/native.md)
 - [模型系统提示词、工具 Schema 与调用契约](api/assistant-prompt.md)
+- [外部 Agent 与 UI 接入契约：授权、自动调查/执行/复查](api/external-agent.md)
 
 ## Agent 改动记录
 
@@ -55,4 +58,6 @@
 - [2026-12-16 / 01：将 SSH 运维助手合入主线](changes/2026-12-16-01-main-merge-ssh-ops-delivery.md)
 - [2026-12-17 / 01：修复恢复面板按钮始终禁用](changes/2026-12-17-01-recovery-panel-button.md)
 - [2026-12-22 / 01：实现可信服务器注册列表](changes/2026-12-22-01-trusted-server-registry.md)
+- [2026-12-22 / 02：同步最新分支并核对课程交付差距](changes/2026-12-22-02-course-final-readiness.md)
+- [2026-12-22 / 03：外部 Agent 授权自动调查、执行与复查](changes/2026-12-22-03-external-ops-agent.md)
 - [新改动记录模板](changes/TEMPLATE.md)

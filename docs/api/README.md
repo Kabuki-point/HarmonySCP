@@ -1,6 +1,6 @@
 # 前端交接与业务接口
 
-核对日期：2026-12-07。代码基线：`0547a1f`，分支 `feature/service-recovery-v3`。本文按当前实现描述，尚未实现的封装单独标注；不把设计目标写成已有接口。
+核对日期：2026-12-22。原接口基线 `0547a1f`，新增外部 Agent 基于 `1a51d96`，分支 `feature/external-ops-agent`。本轮没有改 UI，新增能力由队友按 [外部 Agent/UI 契约](external-agent.md) 接入。
 
 ## 阅读入口
 
@@ -9,11 +9,13 @@
 | 本文 | 页面改版、业务调用、数据字段、状态和联调 |
 | [Native 接口全表](native.md) | `libentry.so` 的 18 个接口及 `libtermatlas.so` 的 4 个接口，参数限制、返回值、互斥和原始输出 |
 | [模型系统提示词与调用契约](assistant-prompt.md) | 当前实际发送的 system prompt、工具 Schema、HTTP 协议及已知缺口 |
+| [外部 Agent 与 UI 业务契约](external-agent.md) | 授权、取消、自动调查/执行/复查、记录、HTTP 字段和状态，及队友的接入步骤 |
+| [外部 Agent 部署与验证](../validation/external-agent.md) | 服务端环境变量、启动/部署、测试命令、真实 DeepSeek 联测和设备限制 |
 | [分版与设备验收](../validation/ssh-ops-delivery.md) | 已验证内容与真实 Linux / 设备 / 模型待验收项 |
 
 ## 1. 前后端分工
 
-这里的“后端”是手机 App 内的 ArkTS 业务层和 C++ Native SSH 层。目前没有给前端调用的自建 REST / WebSocket 服务；不能照旧监控原型增加监控地址、监控令牌或主机映射。唯一模型 HTTP 请求由手机直接发往用户配置的模型服务，仅在用户提问时发生。
+基础 SSH/监控的“后端”仍是手机 ArkTS 业务层和 C++ Native。新增自动处置使用独立 `ops_agent` REST 服务：用户明确授权后，手机发送问题/主机标识/脱敏证据，Agent 请求模型并返回受限工具动作，手机复用当前 SSH 会话执行。模型 key 在服务端，Agent token 仅在当前手机页面内存中；没有恢复旧 Prometheus/MCP 监控地址或主机映射。V2 原只读问答仍按现有页面直接访问模型，两个入口的配置和提示词独立。
 
 ```mermaid
 flowchart LR
@@ -23,6 +25,8 @@ flowchart LR
   N --> W[C++ 单一 SSH 工作线程]
   W --> H[已核对指纹并登录的 Linux 主机]
   B -->|仅 AI 问答 HTTPS| M[用户配置的模型服务]
+  B -->|用户授权后 HTTPS| A[独立 ops_agent 服务]
+  A --> M
 ```
 
 | 层 | 当前位置 | 前端改版时的用法 |
@@ -32,6 +36,7 @@ flowchart LR
 | 监控 | `monitorStore`、`opsTransport` | 页面负责启动/停止采样及读取快照，不自行再开一组定时 SSH 请求 |
 | 只读助手 | `AssistantEngine`、`OpsTools`、`AssistantHttpModel` | 业务类可复用；页面负责输入、取消、证据和回答显示 |
 | 服务处置 | `RecoveryController` | 页面负责确认交互，控制器负责预检、令牌、提交、复查 |
+| 外部 Agent 自动处置 | `ExternalAgentEngine`、`ExternalAgentHttp`、`ExternalAgentTools`、`AgentJournalStore` | UI 负责明确授权和生命周期取消，业务层负责执行与独立核验；完整字段见新契约 |
 | 终端渲染 | `Terminal`、`TerminalController`、`libtermatlas.so` | 优先复用 `Terminal`；网络和渲染接口互不代替 |
 
 **当前没有统一的 `SshService`、`SftpService` 或页面无关的历史记录仓库。** SSH 连接编排在 `Index`，文件选择/导出/临时文件清理在 `SftpPanel`，处置记录适配器在 `RecoveryPanel` 内部。团队可抽取这些逻辑，但抽取属于后续代码变更，本文不虚构现成接口。
@@ -264,7 +269,7 @@ await engine.investigate(question, context, config, (value: AssistantUpdate) => 
 
 ## 8. V3 处置控制器
 
-导入 [RecoveryController.ets](../../entry/src/main/ets/ops/RecoveryController.ets)。模型没有该控制器引用，也没有 `recover` / `shell` 工具。
+导入 [RecoveryController.ets](../../entry/src/main/ets/ops/RecoveryController.ets)。V2 模型没有该控制器引用，仍无写工具；外部 Agent 新增 `recover_service`，手机只有在已有明确授权时通过 Engine 调用控制器。所有入口均没有任意 shell 工具。
 
 ```ts
 interface RecoveryView {
@@ -295,7 +300,9 @@ interface RecoveryJournal { save(record: RecoveryRecord): Promise<void>; }
 | `snapshot()` | `RecoveryView` | 当前 view，当前实现返回原对象；页面只读，勿修改字段 |
 | `propose(service:string, healthUrl:string)` | `Promise<void>` | 只读预检，再登记本次允许的服务并申请确认令牌；不会提交 start |
 | `cancel()` | `void` | 仅在 confirm 阶段有效，丢弃本控制器令牌，不提交 start；不是执行中撤销 |
-| `confirm()` | `Promise<void>` | 仅 confirm 状态生效；核对连接/时限，先保存待核实记录，再一次 start，再复查 |
+| `confirm(allowed?:()=>boolean)` | `Promise<void>` | 旧手动调用不变；自动流程附加授权检查，flush 后再次核对，再一次 start/复查 |
+| `recoverAuthorized(grant, active)` | `Promise<RecoveryView>` | 外部 Agent Engine 内部使用；仅用户明确授权的连接/指纹/单服务，最多消费一次 |
+| `stopAuthorized()` | `void` | 取消自动流程后续提交；已开始的操作留待复查 |
 | `recheck(record:RecoveryRecord)` | `Promise<void>` | 同 host/fingerprint 才查询服务当前状态；不再次启动，也不补做健康检查或改写原处置历史 |
 | `dispose()` | `void` | 使异步 UI 结果和本地 token 失效；不承诺撤销 Native 已接收的操作 |
 
@@ -321,7 +328,7 @@ checking / executing / verifying → failed（在仍有效连接下发生错误�
 | active，用户配置健康端点 2xx | 配置的健康检查通过；端点是否充分代表业务由服务维护者定义 |
 | 操作中断 | 结果待核实，重连后先查询，不自动重放 |
 
-确认页面必须显示主机/指纹、服务、固定 start 动作、可能影响及到期信息；用户点击确认才调用 confirm。UI 显示的 expiresAt 是手机毫秒时间，Native 使用自身单调时钟最终判定 60 秒过期。
+手动确认页面必须显示主机/指纹、服务、固定 start 动作、可能影响及到期信息，点击后才调用 confirm。自动入口按 [外部授权契约](external-agent.md) 一次确认范围后调用 Engine，不在每个自动工具步骤重复确认。UI expiresAt 为手机毫秒时间，Native 令牌仍以自身单调时钟判定 60 秒过期。
 
 ### 本地记录边界
 

@@ -1,6 +1,6 @@
 # HarmonySCP 项目进度
 
-更新时间：2026-12-16（Asia/Shanghai）。此文件记录项目背景与实际状态；agent 工作约束见根目录 [AGENTS.md](../AGENTS.md)。
+更新时间：2026-12-22（Asia/Shanghai）。此文件记录项目背景与实际状态；agent 工作约束见根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 当前版本
 
@@ -20,7 +20,7 @@
 
 ## SSH 运维助手分版
 
-主线已合入 **V3 · 故障处置（含 V1 / V2）**。V1、V2、V3 三条原分支保留在远程作为历史记录，不再单独发布；功能以主线入口为准。
+当前功能基线包含 **V3 · 故障处置（含 V1 / V2）**。原分版分支保留历史；本轮在 `feature/external-ops-agent` 交付，远程 main 是否已包含功能以 Git 引用为准，不能只依文档中的历史合并记录判断。
 
 前端团队接手请先读 [业务与组件接口](api/README.md)、[Native 全部接口](api/native.md) 和 [模型提示词与调用契约](api/assistant-prompt.md)。文档按 `0547a1f` 的实际代码核对，标明现有能力和未实现的契约，不依赖当前页面视觉布局。
 
@@ -35,6 +35,14 @@
 指纹确认卡片提供“加入可信服务器列表”，可填写可选别名；空闲页的“可信服务器”面板可展开查看并移除条目。条目只保存别名、地址、端口、SHA256 指纹摘要和最近确认时间，保存在 Preferences `trusted_servers` 中，不保存用户名、密码或私钥。
 
 每次连接仍核对当前会话指纹：命中且一致时提示“已匹配可信服务器”，仍需点击确认登录；命中但不一致时显示警告且不会自动更新条目，只有用户再次核对后点击更新才会覆盖；移除后回到普通确认流程。数据模型的规范化、匹配、损坏数据丢弃与凭据字段过滤由 `entry/src/main/ets/trusted/TrustedRegistry.ets` 负责，可用 `tests/ops/trusted.test.cjs` 验证。模拟器上的登记、命中、不一致警告、显式更新和移除实测见 [可信服务器注册列表模拟器验收](validation/trusted-servers.md)。
+
+## 外部 Agent 自动处置（基础功能 3 业务交付）
+
+独立 Python HTTP 服务 `ops_agent` 已实现有范围的用户授权任务：先读取当前指标/指定服务状态，模型选择额外调查及一次恢复，手机复用原 SSH 监控与 RecoveryController 执行，随后自动复查服务和配置的 HTTP 健康检查。仅允许当前连接/指纹对应的一个 `.service`，最多一次 start，授权最长 120 秒，不提权、不执行任意 shell、不重放中断操作。模型 key 只在服务端，手机不发送 SSH 凭据；授权和执行记录先 flush 再推进。
+
+**本轮按用户要求未修改 UI。** 队友通过 `ExternalAgentEngine`、`ExternalAgentHttp`、`ExternalAgentTools` 和 `AgentJournalStore` 接入授权、取消及结果，见 [完整 UI/业务接口](api/external-agent.md)。原只读问答和手动恢复页面不变，自动处置尚无页面按钮。
+
+5 组既有测试、新增业务测试、16 项 Python 服务测试及四场景跨进程 HTTP 联测通过。真实 DeepSeek + Native 夹具样例 3 次模型调用闭环通过；用户追加授权后，子 agent 又在真实 Linux/systemd 测试服务上完成真实模型 2 次调用、授权 start=1、自动复查 active/200，以及已 active 不重复启动和 503 不报业务恢复，测试单元/端口/临时目录已清理。真实主机测试使用产品命令生成器与 OpenSSH 适配，仍不是设备/libssh2 NAPI/UI 验收。部署、接口及复现见 [外部 Agent 部署与验证](validation/external-agent.md)。可选安全告警后续另做。
 
 ## 环境与构建
 

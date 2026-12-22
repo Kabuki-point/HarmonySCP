@@ -1,5 +1,6 @@
 import ssh from 'libentry.so';
 import { opsTransport } from './OpsTransport';
+import { AgentGrant } from './ExternalAgentTypes';
 
 export interface RecoveryRecord {
   id: string;
@@ -40,8 +41,8 @@ export function validHealthUrl(url: string): boolean {
   return match !== null && Number(match[1]) > 0 && Number(match[1]) <= 65535 && url.length <= 256;
 }
 
-// The model has no reference to this controller. Only a user-confirmed plan can
-// consume the Native one-shot token. A journal entry is flushed before dispatch.
+// The model cannot mint confirmation. Manual confirmation or a locally created,
+// scoped user grant may consume the Native one-shot token. Journal precedes dispatch.
 export class RecoveryController {
   private connectionId: number;
   private host: string;
@@ -50,6 +51,7 @@ export class RecoveryController {
   private changed: (view: RecoveryView) => void;
   private generation: number = 0;
   private token: string = '';
+  private usedGrants: string[] = [];
   private healthUrl: string = '';
   private view: RecoveryView = {
     state: 'idle', message: '先指定本次连接允许恢复的服务，再生成处置建议。',
@@ -123,10 +125,10 @@ export class RecoveryController {
     this.update('idle', '已取消处置，没有提交启动操作。');
   }
 
-  async confirm(): Promise<void> {
+  async confirm(allowed: () => boolean = (): boolean => true): Promise<void> {
     if (this.view.state !== 'confirm' || this.token === '') return;
     const generation = this.generation;
-    if (!this.current(generation) || Date.now() >= this.view.expiresAt) {
+    if (!this.current(generation) || Date.now() >= this.view.expiresAt || !allowed()) {
       this.token = '';
       this.update('failed', '确认已失效，请重新检查当前连接。'); return;
     }
@@ -141,11 +143,17 @@ export class RecoveryController {
       await this.journal.save(record);
       recorded = true;
       if (!this.current(generation)) return;
+      if (!allowed() || Date.now() >= this.view.expiresAt) {
+        record.outcome = '授权已失效或取消，未提交启动。';
+        await this.journal.save(record);
+        this.update('failed', record.outcome);
+        return;
+      }
       const execution = await opsTransport.recover(token, this.connectionId);
-      if (!this.current(generation)) return;
+      if (!this.current(generation) || !allowed()) return;
       this.update('verifying', '启动请求已结束，正在重新读取服务状态…');
       const result = await opsTransport.exec('service', record.service, this.connectionId);
-      if (!this.current(generation)) return;
+      if (!this.current(generation) || !allowed()) return;
       const active = serviceProperty(result.output, 'ActiveState');
       record.after = active || '未知';
       this.view.after = record.after;
@@ -155,7 +163,7 @@ export class RecoveryController {
         record.outcome = '服务已启动；未配置健康检查，业务恢复仍待核实。';
       } else {
         const health = await opsTransport.exec('health', this.healthUrl, this.connectionId);
-        if (!this.current(generation)) return;
+        if (!this.current(generation) || !allowed()) return;
         const status = health.output.trim();
         record.outcome = health.state === 'done' && /^2[0-9]{2}$/.test(status) ?
           '服务已启动，配置的 HTTP 健康检查通过，业务已恢复。' :
@@ -172,6 +180,27 @@ export class RecoveryController {
       try { await this.journal.save(record); } catch { /* Keep the UI outcome even if storage fails. */ }
       if (this.current(generation)) this.update('failed', record.outcome);
     }
+  }
+
+  /** Called only after the phone's explicit, bounded authorization, never with a server-supplied grant. */
+  async recoverAuthorized(grant: AgentGrant, active: () => boolean): Promise<RecoveryView> {
+    const allowed = (): boolean => active() && Date.now() < grant.expiresAt && grant.maxStarts === 1 &&
+      grant.connectionId === this.connectionId && grant.host === this.host && grant.fingerprint === this.fingerprint;
+    if (!allowed() || !validRecoveryService(grant.service) || !validHealthUrl(grant.healthUrl) ||
+      this.usedGrants.indexOf(grant.id) >= 0 || this.usedGrants.length >= 32 ||
+      this.view.state === 'checking' || this.view.state === 'executing' || this.view.state === 'verifying' ||
+      this.view.state === 'confirm') throw new Error('授权不可用或已经消费，请停止并复查当前状态');
+    this.usedGrants.push(grant.id);
+    await this.propose(grant.service, grant.healthUrl);
+    if (allowed() && this.view.state === 'confirm') await this.confirm(allowed);
+    else if (!allowed()) this.stopAuthorized();
+    return { state: this.view.state, message: this.view.message, service: this.view.service,
+      before: this.view.before, after: this.view.after, expiresAt: this.view.expiresAt };
+  }
+
+  stopAuthorized(): void {
+    this.dispose();
+    this.update('failed', '自动处置已停止；已开始的操作可能生效，请从记录仅复查当前状态。');
   }
 
   async recheck(record: RecoveryRecord): Promise<void> {

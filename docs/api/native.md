@@ -240,7 +240,7 @@ startRecovery(token: string, requestId: number, connectionId: number): boolean;
 
 桥接层 service≤200 字节、fingerprint≤128 字节、token≤64 字节；服务仍受上一节严格语法限制。断开、重连、重新登记都会使旧确认失效。不要把 token 放入页面可复制文本、持久记录或模型消息。
 
-**Native 本身不显示确认框，也不记录用户点击证据。** 页面应使用 RecoveryController 完成“预检→建议→人工确认→持久记录→startRecovery”；不能只调用 prepareRecovery 然后自动 start。当前账号权限由远端 systemd 最终判断，`CanStart=yes` 只是服务支持 start，不证明该账号一定获授权。
+**Native 本身不显示确认框，也不记录用户点击证据。** 手动入口经 RecoveryController 完成“预检→建议→人工确认→持久记录→startRecovery”。新增外部 Agent 入口须先按 [授权契约](external-agent.md) 获得用户对当前连接/指纹/单服务的明确授权，再由 Engine 调用 `recoverAuthorized()` 复用预检、持久记录与一次执行；不能只调用 prepareRecovery 然后自动 start，也不能把模型建议当用户授权。当前账号权限由远端 systemd 最终判断，`CanStart=yes` 只是服务支持 start，不证明该账号一定获授权。本轮 Native ABI/类型/mock 未变。
 
 worker 再检查当前状态：active 返回 `__RECOVERY__\nalready_active`，不执行 start；非 inactive/failed 返回 `state_changed`、退出码 75；LoadState 非 loaded 或 CanStart 非 yes 返回 `precheck_failed`、退出码 77；满足条件时输出 `start_requested` 再执行固定 `systemctl --no-ask-password start -- '服务名'`。没有 sudo、restart、任意动作或自动重试。
 
