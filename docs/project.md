@@ -30,6 +30,12 @@
 
 实现、版本边界、自动验证和未完成的 Linux/设备验收见 [SSH 运维助手分版](validation/ssh-ops-delivery.md)。2026-12-17 在 x86_64 / API 26 模拟器上用 Paramiko 夹具完成的运维助手验收见 [模拟器验收记录](validation/ssh-ops-delivery-emulator.md)；该记录只代表夹具上的模拟器验证，不能替代真实 Linux、真实模型和 ARM64 真机的发布验收。
 
+## 可信服务器注册列表
+
+指纹确认卡片提供“加入可信服务器列表”，可填写可选别名；空闲页的“可信服务器”面板可展开查看并移除条目。条目只保存别名、地址、端口、SHA256 指纹摘要和最近确认时间，保存在 Preferences `trusted_servers` 中，不保存用户名、密码或私钥。
+
+每次连接仍核对当前会话指纹：命中且一致时提示“已匹配可信服务器”，仍需点击确认登录；命中但不一致时显示警告且不会自动更新条目，只有用户再次核对后点击更新才会覆盖；移除后回到普通确认流程。数据模型的规范化、匹配、损坏数据丢弃与凭据字段过滤由 `entry/src/main/ets/trusted/TrustedRegistry.ets` 负责，可用 `tests/ops/trusted.test.cjs` 验证。模拟器上的登记、命中、不一致警告、显式更新和移除实测见 [可信服务器注册列表模拟器验收](validation/trusted-servers.md)。
+
 ## 环境与构建
 
 DevEco Studio 26.0.0.865，目标 API 26，最低 API 24，Stage / Phone，C++17，BiSheng，arm64-v8a / x86_64。

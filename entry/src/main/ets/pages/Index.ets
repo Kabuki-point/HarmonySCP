@@ -7,6 +7,10 @@ import { AssistantPanel } from '../components/AssistantPanel';
 import { RecoveryPanel } from '../components/RecoveryPanel';
 import { monitorStore } from '../ops/MonitorStore';
 import { OPS_VERSION } from '../ops/OpsRelease';
+import { common } from '@kit.AbilityKit';
+import { TrustedServer, TrustedMatch, findTrusted, matchTrusted, validTrustedFingerprint }
+  from '../trusted/TrustedRegistry';
+import { loadTrustedServers, saveTrustedServer, removeTrustedServer } from '../trusted/TrustedStore';
 
 type AuthMode = 'password' | 'key';
 
@@ -29,6 +33,11 @@ struct Index {
   @State private connectionId: number = 0;
   @State private opsView: string = 'files';
   @State private suggestedService: string = '';
+  @State private trustedServers: TrustedServer[] = [];
+  @State private trustedAlias: string = '';
+  @State private trustedMessage: string = '';
+  @State private trustedBusy: boolean = false;
+  @State private showTrusted: boolean = false;
   private timer: number = -1;
   private lastNativeMessage: string = '';
   // The key bytes stay out of responsive state and are cleared once the call returns.
@@ -36,6 +45,7 @@ struct Index {
   private keyPassphrase: string = '';
 
   aboutToAppear(): void {
+    this.loadTrusted();
     this.refresh();
     this.timer = setInterval(() => this.refresh(), 200);
   }
@@ -106,6 +116,11 @@ struct Index {
       !this.cancelling) {
       this.message = snapshot.message;
     }
+    if (stateChanged && this.state === 'verify' && !this.cancelling) {
+      this.trustedAlias = '';
+      this.trustedMessage = '';
+      this.loadTrusted();
+    }
     this.lastNativeMessage = snapshot.message;
     // Clear credentials once when a connection ends, so retry input survives later polls.
     // A failed key login also drops the selected key: silently reusing it is worse than
@@ -139,6 +154,56 @@ struct Index {
   private opsHost(): string {
     const address = this.host.includes(':') ? '[' + this.host.trim() + ']' : this.host.trim();
     return this.username.trim() + '@' + address + ':' + this.port;
+  }
+
+  private context(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private async loadTrusted(): Promise<void> {
+    this.trustedServers = await loadTrustedServers(this.context());
+  }
+
+  private trustedMatch(): TrustedMatch {
+    const port = Number(this.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return 'none';
+    }
+    return matchTrusted(this.trustedServers, this.host.trim(), port, this.fingerprint);
+  }
+
+  private trustedEntry(): TrustedServer | undefined {
+    return findTrusted(this.trustedServers, this.host.trim(), Number(this.port));
+  }
+
+  /** Only called from an explicit button click on the fingerprint card. */
+  private async registerTrusted(): Promise<void> {
+    if (this.trustedBusy) return;
+    const port = Number(this.port);
+    if (!Number.isInteger(port) || !validTrustedFingerprint(this.fingerprint)) {
+      this.trustedMessage = '当前指纹无效，无法登记';
+      return;
+    }
+    this.trustedBusy = true;
+    const saved = await saveTrustedServer(this.context(), this.host.trim(), port, this.fingerprint,
+      this.trustedAlias);
+    await this.loadTrusted();
+    this.trustedBusy = false;
+    if (saved) {
+      this.trustedMessage = '已加入可信服务器列表，下次连接且指纹一致时会标注可信来源';
+      this.trustedAlias = '';
+    } else {
+      this.trustedMessage = '无法保存可信服务器列表，请重试';
+    }
+  }
+
+  private async forgetTrusted(host: string, port: number): Promise<void> {
+    if (this.trustedBusy) return;
+    this.trustedBusy = true;
+    const saved = await removeTrustedServer(this.context(), host, port);
+    await this.loadTrusted();
+    this.trustedBusy = false;
+    this.trustedMessage = saved ? '已从可信服务器列表移除' : '无法保存可信服务器列表，请重试';
   }
 
   private connect(): void {
@@ -317,15 +382,72 @@ struct Index {
         if (this.state === 'verify' && !this.cancelling) {
           Column({ space: 12 }) {
             Text('确认服务器指纹').fontSize(17).fontWeight(FontWeight.Bold).fontColor('#0F172A').width('100%')
-            Text('请向服务器管理员核对下方 SHA256 指纹。每次连接都需要确认。')
-              .fontSize(13).fontColor('#64748B').lineHeight(21)
+            if (this.trustedMatch() === 'match') {
+              Text('已匹配可信服务器：' + (this.trustedEntry()?.alias ?? '') + '。仍请确认本次指纹未发生变化。')
+                .fontSize(13).fontColor('#15803D').lineHeight(21).width('100%')
+            } else if (this.trustedMatch() === 'mismatch') {
+              Text('警告：当前指纹与可信记录不一致。可信记录不会被自动更新，请重新通过可信渠道核对后再确认。')
+                .fontSize(13).fontColor('#B45309').lineHeight(21).width('100%')
+            } else {
+              Text('请向服务器管理员核对下方 SHA256 指纹。每次连接都需要确认。')
+                .fontSize(13).fontColor('#64748B').lineHeight(21).width('100%')
+            }
             Text(this.fingerprint).fontSize(13).fontFamily('monospace').fontColor('#1D4ED8')
               .copyOption(CopyOptions.InApp).width('100%')
+            TextInput({ placeholder: '可信别名（可选），如实验室服务器', text: this.trustedAlias })
+              .height(44).borderRadius(10).backgroundColor('#F1F5F9').enabled(!this.trustedBusy)
+              .onChange((value: string) => this.trustedAlias = value)
             Button('指纹一致，确认并登录').width('100%').backgroundColor('#2563EB')
               .onClick(() => this.login())
+            if (this.trustedMatch() === 'match') {
+              if (this.trustedAlias.trim().length > 0) {
+                Button('更新可信别名').width('100%').backgroundColor('#E2E8F0').fontColor('#334155')
+                  .enabled(!this.trustedBusy).onClick(() => this.registerTrusted())
+              }
+            } else if (this.trustedMatch() === 'mismatch') {
+              Button('指纹已核对，更新可信记录').width('100%').backgroundColor('#E2E8F0').fontColor('#334155')
+                .enabled(!this.trustedBusy).onClick(() => this.registerTrusted())
+            } else {
+              Button('加入可信服务器列表').width('100%').backgroundColor('#E2E8F0').fontColor('#334155')
+                .enabled(!this.trustedBusy).onClick(() => this.registerTrusted())
+            }
             Button('拒绝并断开').width('100%').backgroundColor('#E2E8F0').fontColor('#334155')
               .onClick(() => this.cancel())
+            if (this.trustedMessage.length > 0) {
+              Text(this.trustedMessage).fontSize(12).fontColor('#475569').width('100%')
+            }
           }.padding(22).width('100%').backgroundColor(Color.White).borderRadius(20).margin({ top: 16 })
+        }
+        if (!this.busy() || this.showTrusted) {
+          Column({ space: 10 }) {
+            Row() {
+              Text('可信服务器（' + this.trustedServers.length + '）').fontSize(15).fontWeight(FontWeight.Bold)
+                .fontColor('#0F172A')
+              Blank()
+              Button(this.showTrusted ? '收起' : '管理').height(32).fontSize(12).backgroundColor('#E2E8F0')
+                .fontColor('#334155').onClick(() => this.showTrusted = !this.showTrusted)
+            }.width('100%')
+            if (this.showTrusted) {
+              if (this.trustedServers.length === 0) {
+                Text('暂无可信服务器。请在指纹确认卡片中核对后加入。').fontSize(12).fontColor('#64748B').width('100%')
+              } else {
+                ForEach(this.trustedServers, (item: TrustedServer) => {
+                  Column({ space: 4 }) {
+                    Text(item.alias).fontSize(13).fontWeight(FontWeight.Medium).fontColor('#0F172A').width('100%')
+                    Text(item.host + ':' + item.port).fontSize(12).fontColor('#475569').width('100%')
+                    Text(item.fingerprint).fontSize(11).fontFamily('monospace').fontColor('#1D4ED8').width('100%')
+                    Text('最近确认：' + (item.confirmedAt > 0 ? new Date(item.confirmedAt).toLocaleString() : '未知'))
+                      .fontSize(11).fontColor('#64748B').width('100%')
+                    Button('移除').height(30).fontSize(12).backgroundColor('#FEE2E2').fontColor('#B91C1C')
+                      .enabled(!this.trustedBusy).onClick(() => this.forgetTrusted(item.host, item.port))
+                  }.padding(10).width('100%').backgroundColor('#F8FAFC').borderRadius(10)
+                }, (item: TrustedServer) => item.host + ':' + item.port)
+              }
+              if (this.trustedMessage.length > 0) {
+                Text(this.trustedMessage).fontSize(12).fontColor('#475569').width('100%')
+              }
+            }
+          }.width('100%').padding(18).backgroundColor(Color.White).borderRadius(18).margin({ top: 16 })
         }
         if (this.state === 'connected' && !this.cancelling) {
           Button('打开终端').width('100%').margin({ top: 16 }).onClick(() => this.openTerminal())
