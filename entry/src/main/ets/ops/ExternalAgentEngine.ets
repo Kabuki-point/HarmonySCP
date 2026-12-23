@@ -64,6 +64,18 @@ export class ExternalAgentEngine {
       this.tools.current(grant.connectionId, grant.fingerprint);
   }
 
+  // execute() refreshes the evidence asynchronously after run() clears the previous task.
+  private checkOutcome(reply: AgentReply): void {
+    const active = this.lastService !== undefined && this.lastService.ok &&
+      serviceProperty(this.lastService.summary, 'ActiveState') === 'active' &&
+      Date.now() - this.lastService.observedAt <= 30000;
+    const healthy = this.lastHealth !== undefined && this.lastHealth.ok &&
+      /^2[0-9]{2}$/.test(this.lastHealth.summary.trim());
+    if (['recovered', 'already_active', 'service_active', 'health_failed', 'not_recovered', 'not_executed'].indexOf(reply.outcome || '') < 0 ||
+      ((reply.outcome === 'recovered' || reply.outcome === 'already_active') && (!active || !healthy)) ||
+      (reply.outcome === 'service_active' && !active)) throw new Error('Agent 结论缺少本机复查证据');
+  }
+
   async run(authorization: AgentGrant, question: string, config: AgentConfig,
     update: (value: AgentUpdate) => void): Promise<void> {
     if (this.running) throw new Error('已有自动处置任务正在执行');
@@ -111,14 +123,7 @@ export class ExternalAgentEngine {
         this.validateReply(reply);
         if (reply.state === 'done') {
           if (reply.outcome === 'failed') throw new Error('外部 Agent 已停止调查；请检查服务或模型配置');
-          const active = this.lastService !== undefined && this.lastService.ok &&
-            serviceProperty(this.lastService.summary, 'ActiveState') === 'active' &&
-            Date.now() - this.lastService.observedAt <= 30000;
-          const healthy = this.lastHealth !== undefined && this.lastHealth.ok &&
-            /^2[0-9]{2}$/.test(this.lastHealth.summary.trim());
-          if (['recovered', 'already_active', 'service_active', 'health_failed', 'not_recovered', 'not_executed'].indexOf(reply.outcome || '') < 0 ||
-            ((reply.outcome === 'recovered' || reply.outcome === 'already_active') && (!active || !healthy)) ||
-            (reply.outcome === 'service_active' && !active)) throw new Error('Agent 结论缺少本机复查证据');
+          this.checkOutcome(reply);
           record.state = 'done';
           record.outcome = reply.outcome || 'unknown';
           // The model's final prose cannot override observations made on this phone.

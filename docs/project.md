@@ -1,6 +1,12 @@
 # HarmonySCP 项目进度
 
-更新时间：2026-12-22（Asia/Shanghai）。此文件记录项目背景与实际状态；agent 工作约束见根目录 [AGENTS.md](../AGENTS.md)。
+更新时间：2026-12-23（Asia/Shanghai）。此文件记录项目背景与实际状态；agent 工作约束见根目录 [AGENTS.md](../AGENTS.md)。
+
+## 桌面与平板前端
+
+在 feature/desktop-ui 中，窗口宽度达到 840 vp 后显示侧边导航，登录后默认进入主机监控。达到 1100 vp 后，连接表单与指纹核对并列，SFTP 文件详情常驻右侧。窄窗口沿用紧凑布局。终端、文件和监控仍共享当前 SSH 会话。
+
+桌面与紧凑界面均可从「运维助手」打开「外部 Agent 调查与恢复」。本版接入已有的独立 HTTP 服务，本地终端启动第三方工具的构想未实现。紧凑界面仍保留原有只读模型问答。
 
 ## 当前版本
 
@@ -40,13 +46,13 @@
 
 独立 Python HTTP 服务 `ops_agent` 已实现有范围的用户授权任务：先读取当前指标/指定服务状态，模型选择额外调查及一次恢复，手机复用原 SSH 监控与 RecoveryController 执行，随后自动复查服务和配置的 HTTP 健康检查。仅允许当前连接/指纹对应的一个 `.service`，最多一次 start，授权最长 120 秒，不提权、不执行任意 shell、不重放中断操作。模型 key 只在服务端，手机不发送 SSH 凭据；授权和执行记录先 flush 再推进。
 
-**本轮按用户要求未修改 UI。** 队友通过 `ExternalAgentEngine`、`ExternalAgentHttp`、`ExternalAgentTools` 和 `AgentJournalStore` 接入授权、取消及结果，见 [完整 UI/业务接口](api/external-agent.md)。原只读问答和手动恢复页面不变，自动处置尚无页面按钮。
+登录后进入「运维助手 → 外部 Agent 调查与恢复」，填写受信任的 HTTPS 服务地址（以 /v1 结尾）、本次 Agent 访问令牌、服务、可选健康地址和问题。点击「核对授权范围」，逐项核对后再「确认并授权一次」。界面授权 115 秒，为服务端 120 秒硬上限预留时钟偏差。不要输入 SSH 密码或模型密钥。执行期间可取消任务或断开连接。取消和中断不会撤销已经提交的操作，请在「服务恢复」从处置记录仅复查状态。任务历史按主机和指纹筛选。详见 [完整 UI/业务接口](api/external-agent.md)。
 
 5 组既有测试、新增业务测试、16 项 Python 服务测试及四场景跨进程 HTTP 联测通过。真实 DeepSeek + Native 夹具样例 3 次模型调用闭环通过；用户追加授权后，子 agent 又在真实 Linux/systemd 测试服务上完成真实模型 2 次调用、授权 start=1、自动复查 active/200，以及已 active 不重复启动和 503 不报业务恢复，测试单元/端口/临时目录已清理。真实主机测试使用产品命令生成器与 OpenSSH 适配，仍不是设备/libssh2 NAPI/UI 验收。部署、接口及复现见 [外部 Agent 部署与验证](validation/external-agent.md)。可选安全告警后续另做。
 
 ## 环境与构建
 
-DevEco Studio 26.0.0.865，目标 API 26，最低 API 24，Stage / Phone，C++17，BiSheng，arm64-v8a / x86_64。
+DevEco Studio 26.0.0.865，目标 API 26，最低 API 24，Stage / Phone、Tablet、2in1，C++17，BiSheng，arm64-v8a / x86_64。
 
 在 DevEco 打开本目录，同步 OHPM 依赖后构建 entry。CLI 示例（macOS 默认安装位置）：
 

@@ -8,10 +8,12 @@ import { runbooks, OpsRunbook } from '../ops/Runbooks';
 
 @Component
 export struct AssistantPanel {
+  @Prop desktop: boolean = false;
   @Prop @Watch('contextChanged') connectionId: number = 0;
   @Prop host: string = '';
   @Prop fingerprint: string = '';
   @Prop allowRecovery: boolean = false;
+  onAgent: (service: string) => void = () => {};
   onRecoverySuggested: (service: string) => void = (_service: string): void => {};
   @State private question: string = '这台机器为什么卡？';
   @State private service: string = '';
@@ -143,60 +145,76 @@ export struct AssistantPanel {
 
   build() {
     Column({ space: 12 }) {
-      Text('只读运维助手').fontSize(21).fontWeight(FontWeight.Bold).width('100%')
-      Text(this.host + ' · 当前账号权限').fontSize(12).fontColor('#64748B').width('100%')
-      Text('手动检查无需模型。AI 仅接收问题、所需指标、进程名及脱敏日志摘要；SSH 密码、私钥和终端缓冲不发送。日志脱敏按常见凭据格式处理，请勿在问题中填写秘密。')
-        .fontSize(12).fontColor('#64748B').width('100%')
-      Row({ space: 8 }) {
-        Button('检查主机').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('current_metrics'); })
-        Button('高占用进程').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('processes'); })
+      GridRow({ columns: 12, gutter: { x: 20, y: 16 } }) {
+        GridCol({ span: this.desktop ? 6 : 12 }) {
+          Column({ space: 12 }) {
+            Text('只读运维助手').fontSize(21).fontWeight(FontWeight.Bold).width('100%')
+            Text(this.host + ' · 当前账号权限').fontSize(12).fontColor('#64748B').width('100%')
+            Text(this.desktop ? '使用当前 SSH 会话，检查结果按权限显示。' : '手动检查无需模型。AI 仅接收问题、所需指标、进程名及脱敏日志摘要；SSH 密码、私钥和终端缓冲不发送。日志脱敏按常见凭据格式处理，请勿在问题中填写秘密。')
+              .fontSize(12).fontColor('#64748B').width('100%')
+            Row({ space: 8 }) {
+              Button('检查主机').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('current_metrics'); })
+              Button('高占用进程').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('processes'); })
+            }.width('100%')
+            TextInput({ text: this.service, placeholder: '服务名，如 nginx.service' })
+              .enabled(!this.busy).onChange((value: string) => { this.service = value; this.recoveryService = ''; })
+            Row({ space: 8 }) {
+              Button('检查服务').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('service_status'); })
+              Button('近期日志').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('recent_logs'); })
+            }.width('100%')
+            if (this.allowRecovery) {
+              Button('外部 Agent 调查与恢复').width('100%').enabled(!this.busy)
+                .backgroundColor('#E0EDFF').fontColor('#1552B5').onClick(() => this.onAgent(this.service.trim()))
+            }
+            if (!this.desktop) {
+              Button(this.showConfig ? '收起模型配置' : '配置 AI 问答').fontSize(13).backgroundColor('#475569')
+                .onClick(() => { this.showConfig = !this.showConfig; })
+              if (this.showConfig) {
+                TextInput({ text: this.endpoint, placeholder: 'HTTPS Chat Completions 完整地址' })
+                  .enabled(!this.busy).onChange((value: string) => this.endpoint = value)
+                TextInput({ text: this.modelName, placeholder: '模型名' }).enabled(!this.busy)
+                  .onChange((value: string) => this.modelName = value)
+                TextInput({ text: this.apiKey, placeholder: '模型密钥，仅用于当前页面' }).type(InputType.Password)
+                  .enabled(!this.busy).onChange((value: string) => this.apiKey = value)
+              }
+              TextArea({ text: this.question, placeholder: '用中文描述需要调查的问题' }).height(90).enabled(!this.busy)
+                .onChange((value: string) => this.question = value)
+              Button(this.busy ? '取消调查' : '向模型提问').width('100%')
+                .onClick(() => {
+                  if (this.busy) { this.stop(); this.answer = '调查已取消，已取得的检查结果保留。'; }
+                  else this.ask();
+                })
+            }
+            Text(this.desktop && this.answer.startsWith('无需模型') ? '选择上方检查项查看证据。' : this.answer).fontSize(14).lineHeight(22).width('100%').copyOption(CopyOptions.InApp)
+            if (this.allowRecovery && this.recoveryService.length > 0) {
+              Button('查看 ' + this.recoveryService + ' 的恢复建议').fontSize(13).enabled(!this.busy)
+                .onClick(() => this.onRecoverySuggested(this.recoveryService))
+            }
+            ForEach(this.evidence, (item: OpsEvidence) => {
+              Column({ space: 6 }) {
+                Text(item.id + ' · ' + item.tool + ' · ' + (item.ok ? '已观测' : '受限'))
+                  .fontSize(14).fontWeight(FontWeight.Medium).width('100%')
+                Text(item.host + ' · ' + new Date(item.observedAt).toLocaleString()).fontSize(11).fontColor('#64748B').width('100%')
+                if (this.selectedEvidence === item.id) {
+                  Text(item.summary).fontSize(12).fontFamily('monospace').width('100%').copyOption(CopyOptions.InApp)
+                }
+              }.width('100%').padding(12).borderRadius(10).backgroundColor('#F1F5F9')
+                .onClick(() => { this.selectedEvidence = this.selectedEvidence === item.id ? '' : item.id; })
+            }, (item: OpsEvidence) => item.id)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+        GridCol({ span: this.desktop ? 6 : 12 }) {
+          Column({ space: 12 }) {
+            Text('本地排障手册').fontSize(15).fontWeight(FontWeight.Medium).width('100%')
+            ForEach(runbooks, (book: OpsRunbook) => {
+              Column({ space: 4 }) {
+                Text(book.title).fontSize(13).fontWeight(FontWeight.Medium).width('100%')
+                Text(book.text).fontSize(12).fontColor('#64748B').width('100%')
+              }.width('100%')
+            }, (book: OpsRunbook) => book.id)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
       }.width('100%')
-      TextInput({ text: this.service, placeholder: '服务名，如 nginx.service' })
-        .enabled(!this.busy).onChange((value: string) => { this.service = value; this.recoveryService = ''; })
-      Row({ space: 8 }) {
-        Button('检查服务').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('service_status'); })
-        Button('近期日志').fontSize(13).layoutWeight(1).enabled(!this.busy).onClick(() => { this.manual('recent_logs'); })
-      }.width('100%')
-      Button(this.showConfig ? '收起模型配置' : '配置 AI 问答').fontSize(13).backgroundColor('#475569')
-        .onClick(() => { this.showConfig = !this.showConfig; })
-      if (this.showConfig) {
-        TextInput({ text: this.endpoint, placeholder: 'HTTPS Chat Completions 完整地址' })
-          .enabled(!this.busy).onChange((value: string) => this.endpoint = value)
-        TextInput({ text: this.modelName, placeholder: '模型名' }).enabled(!this.busy)
-          .onChange((value: string) => this.modelName = value)
-        TextInput({ text: this.apiKey, placeholder: '模型密钥，仅用于当前页面' }).type(InputType.Password)
-          .enabled(!this.busy).onChange((value: string) => this.apiKey = value)
-      }
-      TextArea({ text: this.question, placeholder: '用中文描述需要调查的问题' }).height(90).enabled(!this.busy)
-        .onChange((value: string) => this.question = value)
-      Button(this.busy ? '取消调查' : '向模型提问').width('100%')
-        .onClick(() => {
-          if (this.busy) { this.stop(); this.answer = '调查已取消，已取得的检查结果保留。'; }
-          else this.ask();
-        })
-      Text(this.answer).fontSize(14).lineHeight(22).width('100%').copyOption(CopyOptions.InApp)
-      if (this.allowRecovery && this.recoveryService.length > 0) {
-        Button('查看 ' + this.recoveryService + ' 的恢复建议').fontSize(13).enabled(!this.busy)
-          .onClick(() => this.onRecoverySuggested(this.recoveryService))
-      }
-      ForEach(this.evidence, (item: OpsEvidence) => {
-        Column({ space: 6 }) {
-          Text(item.id + ' · ' + item.tool + ' · ' + (item.ok ? '已观测' : '受限'))
-            .fontSize(14).fontWeight(FontWeight.Medium).width('100%')
-          Text(item.host + ' · ' + new Date(item.observedAt).toLocaleString()).fontSize(11).fontColor('#64748B').width('100%')
-          if (this.selectedEvidence === item.id) {
-            Text(item.summary).fontSize(12).fontFamily('monospace').width('100%').copyOption(CopyOptions.InApp)
-          }
-        }.width('100%').padding(12).borderRadius(10).backgroundColor('#F1F5F9')
-          .onClick(() => { this.selectedEvidence = this.selectedEvidence === item.id ? '' : item.id; })
-      }, (item: OpsEvidence) => item.id)
-      Text('本地排障手册').fontSize(15).fontWeight(FontWeight.Medium).width('100%')
-      ForEach(runbooks, (book: OpsRunbook) => {
-        Column({ space: 4 }) {
-          Text(book.title).fontSize(13).fontWeight(FontWeight.Medium).width('100%')
-          Text(book.text).fontSize(12).fontColor('#64748B').width('100%')
-        }.width('100%')
-      }, (book: OpsRunbook) => book.id)
     }.width('100%').padding(18).backgroundColor(Color.White).borderRadius(16)
   }
 }

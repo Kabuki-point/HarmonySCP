@@ -12,6 +12,8 @@ function bytes(value: number | undefined): string {
 
 @Component
 export struct MonitorPanel {
+  @Prop wide: boolean = false;
+  @State paused: boolean = false;
   @Prop @Watch('sync') connectionId: number = 0;
   @Prop @Watch('sync') host: string = '';
   @Prop @Watch('sync') fingerprint: string = '';
@@ -38,7 +40,7 @@ export struct MonitorPanel {
   private sync(): void {
     if (!this.mounted) return;
     monitorStore.setContext(this.connectionId, this.host, this.fingerprint);
-    if (this.active && this.connectionId > 0) monitorStore.start();
+    if (!this.paused && this.active && this.connectionId > 0) monitorStore.start();
     else monitorStore.stop();
     this.refresh();
   }
@@ -104,6 +106,22 @@ export struct MonitorPanel {
     }.padding(14).layoutWeight(1).backgroundColor('#F1F5F9').borderRadius(12)
   }
 
+  private memoryRatio(): number | undefined {
+    if (!this.view.memoryTotalBytes || this.view.memoryAvailableBytes === undefined) return undefined;
+    return 100 * (1 - this.view.memoryAvailableBytes / this.view.memoryTotalBytes);
+  }
+
+  @Builder
+  usage(label: string, value: number | undefined, tint: string) {
+    Column({ space: 10 }) {
+      Text(label).fontSize(14).fontColor('#405575').maxLines(1)
+      Text(value === undefined ? '—' : value.toFixed(1) + '%')
+        .fontSize(30).fontWeight(FontWeight.Bold).fontColor('#10233C')
+      Progress({ value: value ?? 0, total: 100 }).width('100%').color(tint).backgroundColor('#E6EDF6')
+    }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding(18).borderRadius(14)
+      .border({ width: 1, color: '#DDE5F1' })
+  }
+
   build() {
     Column({ space: 14 }) {
       Row() {
@@ -112,15 +130,38 @@ export struct MonitorPanel {
           Text(this.host).fontSize(12).fontColor('#475569')
         }.alignItems(HorizontalAlign.Start)
         Blank()
-        Text(this.view.running ? '采样中' : (this.active ? 'SSH 实时' : '已暂停'))
+        if (this.wide || this.paused) {
+          Button(this.paused ? '继续采样' : '暂停采样').margin({ right: 12 })
+            .onClick(() => {
+              this.paused = !this.paused;
+              this.sync();
+            })
+        }
+        Text(this.paused ? '已暂停' : this.view.running ? '采样中' : (this.active ? 'SSH 实时' : '已暂停'))
           .fontSize(11).fontColor('#2563EB')
       }.width('100%')
       Text('采样时间：' + monitorTime(this.view.sampledAt)).fontSize(12).fontColor('#64748B').width('100%')
       Text(this.view.message).fontSize(12).lineHeight(19).fontColor('#475569').width('100%')
-      Row({ space: 8 }) {
-        this.metric('整机 CPU', this.cpuLabel(), '首个有效样本等待差值')
-        this.metric('可用内存', bytes(this.view.memoryAvailableBytes), '总计 ' + bytes(this.view.memoryTotalBytes))
-      }.width('100%')
+      if (this.wide) {
+        Row({ space: 16 }) {
+          this.usage('CPU 使用率', this.view.cpuPercent, '#1763F5')
+          this.usage('内存使用率', this.memoryRatio(), '#06A897')
+          this.usage(this.view.disks.length ? '磁盘 · ' + this.view.disks[0].mount : '磁盘',
+            this.view.disks.length ? this.view.disks[0].usedPercent : undefined, '#8664F6')
+        }.width('100%')
+        Row() {
+          Text('本次会话趋势').fontSize(18).fontWeight(FontWeight.Bold)
+          Blank()
+          if (this.assistantEnabled) {
+            Button('运维助手  ›').fontColor('#1756C1').backgroundColor('#EAF2FF').onClick(() => this.onAsk())
+          }
+        }.width('100%')
+      } else {
+        Row({ space: 8 }) {
+          this.metric('整机 CPU', this.cpuLabel(), '首个有效样本等待差值')
+          this.metric('可用内存', bytes(this.view.memoryAvailableBytes), '总计 ' + bytes(this.view.memoryTotalBytes))
+        }.width('100%')
+      }
       Text(this.coverage()).fontSize(11).fontColor('#64748B').width('100%')
       Text('CPU 使用率 · 0–100%').fontSize(12).fontColor('#475569').width('100%')
       MonitorTrendChart({ points: this.points('cpu'), from: this.chartStart(), to: this.history.to })
@@ -152,7 +193,7 @@ export struct MonitorPanel {
       ForEach(this.view.errors, (error: string) => {
         Text(error).fontSize(12).fontColor('#B45309').width('100%')
       }, (error: string) => error)
-      Button('立即采样').width('100%').enabled(this.active && !this.view.running)
+      Button('立即采样').width('100%').enabled(this.active && !this.paused && !this.view.running)
         .onClick(() => { monitorStore.sampleNow(); })
       if (this.assistantEnabled) {
         Button('问运维助手').width('100%').onClick(() => this.onAsk())

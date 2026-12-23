@@ -52,8 +52,18 @@ def make_server(address, service, token):
                 require(self.headers.get("Content-Type", "").split(";")[0] == "application/json", "json_required", 415)
                 require(not self.headers.get("Transfer-Encoding"), "invalid_transfer_encoding")
                 size = self.headers.get("Content-Length", "")
-                require(size.isdigit() and 0 < int(size) <= 32768, "body_too_large", 413)
-                payload = json.loads(self.rfile.read(int(size)), parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                require(size.isascii() and size.isdigit() and len(size) <= 10, "body_too_large", 413)
+                length = int(size)
+                if 32768 < length <= 65536:
+                    # Discard small overruns before closing so an unread body cannot
+                    # reset the 413 response. Never parse it or drain arbitrary sizes.
+                    self.connection.settimeout(0.2)
+                    try:
+                        self.rfile.read(length)
+                    except TimeoutError:
+                        pass
+                require(0 < length <= 32768, "body_too_large", 413)
+                payload = json.loads(self.rfile.read(length), parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
                 if self.path == "/v1/runs":
                     result = service.create(payload)
                 else:

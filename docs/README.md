@@ -60,4 +60,6 @@
 - [2026-12-22 / 01：实现可信服务器注册列表](changes/2026-12-22-01-trusted-server-registry.md)
 - [2026-12-22 / 02：同步最新分支并核对课程交付差距](changes/2026-12-22-02-course-final-readiness.md)
 - [2026-12-22 / 03：外部 Agent 授权自动调查、执行与复查](changes/2026-12-22-03-external-ops-agent.md)
+- [2026-12-22 / 05：桌面和平板自适应工作区](changes/2026-12-22-05-desktop-ui.md)
+- [2026-12-23 / 01：完整 GUI 接入外部 Agent](changes/2026-12-23-01-desktop-agent.md)
 - [新改动记录模板](changes/TEMPLATE.md)
