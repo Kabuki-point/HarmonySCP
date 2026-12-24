@@ -19,6 +19,7 @@
 - [课程最终交付差距与收尾优先级（2026-12-22）](validation/course-final-readiness.md)
 - [外部 Agent 部署、真实模型与自动闭环验证（2026-12-22）](validation/external-agent.md)
 - [desktop-ui 模拟器回归与真实 DeepSeek 链路（2026-12-24）](validation/desktop-ui-regression.md)
+- [desktop-ui 未验证事项移交说明（2026-12-24）](validation/unverified-handover.md)
 
 ## 前端与接口交接
 
@@ -66,4 +67,6 @@
 - [2026-12-24 / 01：补充 desktop-ui 模拟器回归与真实 DeepSeek 验证记录](changes/2026-12-24-01-desktop-ui-regression.md)
 - [2026-12-24 / 02：补充异常路径回归并修复处置记录列表刷新](changes/2026-12-24-02-recovery-record-refresh.md)
 - [2026-12-24 / 03：补齐 desktop-ui 异常与传输验证](changes/2026-12-24-03-desktop-ui-more-regression.md)
+- [2026-12-24 / 04：整理 desktop-ui 未验证事项移交说明](changes/2026-12-24-04-unverified-handover.md)
+- [2026-12-24 / 05：P1 追加验证：V3 断线复查、SFTP 目录操作与 V2 模型不可达](changes/2026-12-24-05-p1-additional-verification.md)
 - [新改动记录模板](changes/TEMPLATE.md)

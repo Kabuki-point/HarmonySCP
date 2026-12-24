@@ -98,12 +98,21 @@
 - **公钥被拒**：将 `client_denied.pem` 放入模拟器 Docs，选私钥后连接公钥夹具并确认指纹；服务端记录 `key_offered → denied → auth_failed`；应用顶部显示“连接失败”以及“服务器拒绝该私钥：请确认公钥已加入服务器 authorized_keys，且用户名正确”。
 - **密码错误**：以错误密码连接并确认指纹后，顶部显示“密码认证失败（错误码 -18）：请检查凭据及服务器是否启用密码登录”。
 
+### P1 追加补验（2026-12-24 晚）
+
+- **V3 start 后断线**：夹具 `drop-after-start` 在 start 执行后主动断开传输。应用回到连接页；重连进入故障处置，记录显示“inactive → 未知 / 操作或复查中断，结果待核实。重连后先查询服务，不会自动重放。”；点击「仅复查当前状态」得到“当前服务状态：active；业务健康状况仍待核实。”，未自动重放。
+- **SFTP 同名上传保护**：根目录已有 `welcome.txt` 时再次上传同名文件，显示“无法发布远端文件，目标可能已存在，请检查路径或更换文件名，远端可能有临时文件残留”，原文件未覆盖。
+- **SFTP 目录操作**：新建 `p1folder`、重命名为 `p1renamed`、删除该空文件夹，界面与主机 `sftp-root` 目录一致。夹具最初缺少 `mkdir/rmdir/remove`，补齐后通过（build 夹具，不入库）。
+- **V2 模型不可达**：端点 `https://127.0.0.1:1/v1/chat/completions`，点击「向模型提问」后显示“调查未完成：模型暂不可用或响应无效，请核对模型配置后重试。已取得的检查结果仍可查看。”。此后手动点「检查主机」仍成功，出现 `E2 · current_metrics · 已观测`。注意：`ask()`/`investigate()` 会先清空 `evidence`，所以提问前的手动 E1 不保留——提示文案的“已取得”只适用于本次调查内已取得的证据；该差异已记录，未修改应用代码。
+- **后台断线**：模拟器锁屏使应用进入后台（`EntryAbility.onBackground` 调用 `ssh.disconnect()`），解锁后页面显示“连接已断开 / 准备连接”，需要重新输入密码。
+
 ## 未验证 / 限制
 
 - 不是真实 Linux systemd 主机：本轮 SSH 为合成 Paramiko 夹具。队友此前用 OpenSSH 适配做过真实 Linux/systemd/HTTP/真实 DeepSeek 的业务层验证（见 [外部 Agent 验证](external-agent.md)），但那不是设备 UI/NAPI 端到端验收。
-- 未验证 Ed25519、带口令私钥、ARM64 真机和签名 HAP；V3 的 start 后断线未在本轮新 UI 上重跑（此前跨进程外部 Agent 测试覆盖 dropped-after-start）。
-- SFTP 本轮通过了 `welcome.txt` 下载保存与上传闭环，但未测大文件、取消传输、断线中断、同名冲突、重命名/删除等；V2 模型不可用/超时仍未在新 UI 上复测。
-- 真实模型只验证了一个受控闭环，不代表回答质量、注入评估或生产可用性。
+- 未验证 Ed25519、带口令私钥、ARM64 真机和签名 HAP。
+- SFTP 已补充同名上传保护、新建文件夹、重命名和删除；仍缺大文件/空文件、中文/空格文件名、取消传输、传输中断线/重试、上一级/刷新/前往、终端功能键和窗口尺寸变化。
+- V2 已补充不可达端点错误提示与手动检查可用；模型超时/取消仍未验证，“提问时会清空之前手动证据”与提示文案的差异已记录但未修改应用，真实模型回答质量仅覆盖一个受控闭环。
+- 其他 P1 仍未完成：V3 过期后重新预检/确认、外部 Agent 取消/不可达/令牌错误/中断历史、V1 ops 异常与主机切换/采样停止、可信服务器别名/IPv6/上限等。
 
 ## 复现要点
 
@@ -121,4 +130,4 @@ hvigorw.bat --mode module -p module=entry@default -p product=default assembleHap
 hdc -t 127.0.0.1:5555 install entry/build/default/outputs/default/entry-default-unsigned.hap
 ```
 
-模拟器和本机测试服务仍在本轮会话中运行；测试夹具、生成的 SSH 主机密钥、模拟器用户目录中的测试私钥和 `summary_check.txt` 均不是版本控制交付物。相关改动记录见 [2026-12-24 / 01](../changes/2026-12-24-01-desktop-ui-regression.md)、[02](../changes/2026-12-24-02-recovery-record-refresh.md)、[03](../changes/2026-12-24-03-desktop-ui-more-regression.md)。
+本轮验证结束后已终止所有后台测试服务并移除 HDC 反向端口转发；测试夹具、生成的 SSH 主机密钥、模拟器用户目录中的测试私钥和 `summary_check.txt` 均不是版本控制交付物。相关改动记录见 [2026-12-24 / 01](../changes/2026-12-24-01-desktop-ui-regression.md)、[02](../changes/2026-12-24-02-recovery-record-refresh.md)、[03](../changes/2026-12-24-03-desktop-ui-more-regression.md)、[04](../changes/2026-12-24-04-unverified-handover.md)、[05](../changes/2026-12-24-05-p1-additional-verification.md)。
