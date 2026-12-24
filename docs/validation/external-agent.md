@@ -2,6 +2,8 @@
 
 > 2026-12-23 更新：feature/desktop-ui 已接入授权、取消、证据与任务历史。以下关于尚未接入页面的描述仅指 2026-12-22 的业务提交。当前入口见[项目说明](../project.md)。
 
+> 2026-12-24 更新：在 desktop-ui（`750af32`）模拟器上用真实 DeepSeek 和合成 SSH 主机完成了 UI 授权/调查/恢复闭环，回归与证据见 [desktop-ui 模拟器回归与真实 DeepSeek 链路](desktop-ui-regression.md)。真实 Linux/systemd 仍仅为此前 OpenSSH 测试适配的业务层验证。
+
 2026-12-22（Asia/Shanghai）。代码基线 `1a51d96` 上新增外部 Agent 业务层；UI 按用户要求交队友接入，当前页面没有新增自动处置入口。接口见 [UI/业务契约](../api/external-agent.md)。
 
 ## 服务运行与配置

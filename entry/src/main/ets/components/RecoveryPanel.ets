@@ -149,7 +149,7 @@ export struct RecoveryPanel {
                 Button('仅复查当前状态').height(32).enabled(!this.busy())
                   .onClick(() => this.controller?.recheck(record))
               }.padding(12).backgroundColor('#F1F5F9').borderRadius(10).width('100%')
-            }, (record: RecoveryRecord) => record.id)
+            }, (record: RecoveryRecord) => record.id + '|' + record.after + '|' + record.outcome)
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
       }.width('100%')

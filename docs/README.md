@@ -18,6 +18,7 @@
 - [可信服务器注册列表模拟器验收（2026-12-22）](validation/trusted-servers.md)
 - [课程最终交付差距与收尾优先级（2026-12-22）](validation/course-final-readiness.md)
 - [外部 Agent 部署、真实模型与自动闭环验证（2026-12-22）](validation/external-agent.md)
+- [desktop-ui 模拟器回归与真实 DeepSeek 链路（2026-12-24）](validation/desktop-ui-regression.md)
 
 ## 前端与接口交接
 
@@ -62,4 +63,7 @@
 - [2026-12-22 / 03：外部 Agent 授权自动调查、执行与复查](changes/2026-12-22-03-external-ops-agent.md)
 - [2026-12-22 / 05：桌面和平板自适应工作区](changes/2026-12-22-05-desktop-ui.md)
 - [2026-12-23 / 01：完整 GUI 接入外部 Agent](changes/2026-12-23-01-desktop-agent.md)
+- [2026-12-24 / 01：补充 desktop-ui 模拟器回归与真实 DeepSeek 验证记录](changes/2026-12-24-01-desktop-ui-regression.md)
+- [2026-12-24 / 02：补充异常路径回归并修复处置记录列表刷新](changes/2026-12-24-02-recovery-record-refresh.md)
+- [2026-12-24 / 03：补齐 desktop-ui 异常与传输验证](changes/2026-12-24-03-desktop-ui-more-regression.md)
 - [新改动记录模板](changes/TEMPLATE.md)

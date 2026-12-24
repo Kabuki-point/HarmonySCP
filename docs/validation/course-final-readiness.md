@@ -4,6 +4,8 @@
 
 后续进展（同日）：用户已授权并完成外部 Agent 业务实现及真实 DeepSeek/HTTP 联测；UI 按用户要求由队友接入。本文保留检查当时事实，最新接口及验证见 [外部 Agent 契约](../api/external-agent.md) 与 [本批改动记录](../changes/2026-12-22-03-external-ops-agent.md)。
 
+2026-12-24 后续：已在 `feature/desktop-ui` 的 `750af32` 上完成模拟器 UI 回归、真实 DeepSeek + 合成 SSH 主机的自动调查/恢复闭环和公钥登录验证；真实 Linux systemd 主机仍未在设备 UI 上验证。详见 [desktop-ui 模拟器回归与真实 DeepSeek 链路](desktop-ui-regression.md)。
+
 ## 核对范围与结论
 
 依据团队成员提供的 `1222_song.md`、当前源码及仓库验证记录检查。成员材料中的时间安排、分工与建议仅作为背景，本次用户授权的是远程分支同步和剩余事项检查，没有据此启动新功能开发、提交、推送或合并。
