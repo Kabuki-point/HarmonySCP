@@ -1,6 +1,7 @@
 #include "napi/native_api.h"
 #include "ssh_client.h"
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -39,6 +40,24 @@ static napi_value Authenticate(napi_env env, napi_callback_info info) {
     bool valid = count == 3 && String(env, args[0], user, 256) && String(env, args[1], password, 4096) && String(env, args[2], fingerprint, 128);
     bool result = valid && client.Authenticate(user, password, fingerprint);
     if (!password.empty()) { volatile char *p = &password[0]; for (size_t i = 0; i < password.size(); ++i) p[i] = 0; }
+    return Bool(env, result);
+}
+// Copy key bytes out of ArkTS, hand them to the client, then wipe the copy whether
+// or not the request was accepted. The JS ArrayBuffer is released by its owner.
+static napi_value AuthenticateWithKey(napi_env env, napi_callback_info info) {
+    size_t count = 4; napi_value args[4]; napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string user, prompt, fingerprint, key;
+    bool valid = count == 4 && String(env, args[0], user, 256) && String(env, args[2], prompt, 4096) &&
+        String(env, args[3], fingerprint, 128);
+    void *data = nullptr; size_t length = 0;
+    if (valid && napi_get_arraybuffer_info(env, args[1], &data, &length) == napi_ok &&
+        data != nullptr && length > 0 && length <= 64 * 1024) {
+        key.assign(static_cast<const char *>(data), length);
+    }
+    valid = valid && !key.empty();
+    bool result = valid && client.AuthenticateWithKey(user, key, prompt, fingerprint);
+    if (!key.empty()) { volatile char *p = &key[0]; for (size_t i = 0; i < key.size(); ++i) p[i] = 0; }
+    if (!prompt.empty()) { volatile char *p = &prompt[0]; for (size_t i = 0; i < prompt.size(); ++i) p[i] = 0; }
     return Bool(env, result);
 }
 static napi_value Disconnect(napi_env env, napi_callback_info info) { client.Disconnect(); napi_value value; napi_get_undefined(env, &value); return value; }
@@ -137,17 +156,61 @@ static napi_value GetRemoteStatus(napi_env env, napi_callback_info info) {
     return result;
 }
 
+static bool Dimension(napi_env env, napi_value value, int maximum, int &out) {
+    double number;
+    if (napi_get_value_double(env, value, &number) != napi_ok ||
+        !(number >= 0 && number <= maximum) || number != std::trunc(number)) return false;
+    out = static_cast<int>(number);
+    return true;
+}
+
+static napi_value TerminalCommand(napi_env env, napi_callback_info info) {
+    size_t count = 5;
+    napi_value args[5];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string action, data;
+    int cols, rows;
+    uint32_t connectionId;
+    if (count != 5 || !String(env, args[0], action, 6) || !String(env, args[1], data, 16384) ||
+        !Dimension(env, args[2], 500, cols) || !Dimension(env, args[3], 300, rows) ||
+        !ConnectionId(env, args[4], connectionId)) return Bool(env, false);
+    return Bool(env, client.TerminalCommand(action, data, cols, rows, connectionId));
+}
+
+static napi_value ReadTerminal(napi_env env, napi_callback_info info) {
+    size_t count = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    uint32_t connectionId;
+    TerminalSnapshot snapshot;
+    if (count == 1 && ConnectionId(env, args[0], connectionId)) {
+        snapshot = client.ReadTerminal(connectionId);
+    }
+    napi_value result, output;
+    void *bytes;
+    if (napi_create_object(env, &result) != napi_ok ||
+        napi_create_arraybuffer(env, snapshot.output.size(), &bytes, &output) != napi_ok) return nullptr;
+    if (!snapshot.output.empty()) std::memcpy(bytes, snapshot.output.data(), snapshot.output.size());
+    SetString(env, result, "state", snapshot.state);
+    SetString(env, result, "message", snapshot.message);
+    napi_set_named_property(env, result, "output", output);
+    return result;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"connect", nullptr, Connect, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"authenticate", nullptr, Authenticate, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"authenticateWithKey", nullptr, AuthenticateWithKey, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"disconnect", nullptr, Disconnect, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"status", nullptr, Status, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startTransfer", nullptr, StartTransfer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cancelTransfer", nullptr, CancelTransfer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transferStatus", nullptr, GetTransferStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startRemote", nullptr, StartRemote, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"remoteStatus", nullptr, GetRemoteStatus, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"remoteStatus", nullptr, GetRemoteStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"terminalCommand", nullptr, TerminalCommand, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"readTerminal", nullptr, ReadTerminal, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc); return exports;
 }

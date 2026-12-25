@@ -3,12 +3,20 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <unistd.h>
 
 void Require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+
+std::string ReadFile(const std::string &path) {
+    std::ifstream input(path, std::ios::binary);
+    Require(input.good(), "Cannot open test key file");
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
 void Wait(SshClient &client, const std::string &state, int timeout = 5000) {
     auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     while (std::chrono::steady_clock::now() < end) {
@@ -169,16 +177,75 @@ void TestInterruptedUpload(SshClient &client, int port, const char *fingerprint)
         "Retry rejected");
     fclose(source);
     Require(WaitTransfer(client).state == "succeeded", "Retry failed");
+TerminalSnapshot WaitTerminal(SshClient &client, uint32_t connectionId, const std::string &state,
+    std::string &output, const std::string &expected = "") {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto snapshot = client.ReadTerminal(connectionId);
+        output += snapshot.output;
+        if (snapshot.state == state && output.find(expected) != std::string::npos) return snapshot;
+        if (snapshot.state == "closed") throw std::runtime_error("PTY closed early: " + snapshot.message);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    throw std::runtime_error("Timed out waiting for PTY state " + state);
+}
+
+void TestTerminal(SshClient &client) {
+    const auto id = client.Status().connectionId;
+    std::string output;
+    Require(!client.TerminalCommand("open", "", 80, 24, id - 1), "Stale PTY request accepted");
+    Require(!client.TerminalCommand("open", "", 1, 24, id), "Invalid PTY dimensions accepted");
+    Require(client.TerminalCommand("open", "", 42, 24, id), "PTY rejection scenario did not start");
+    Require(!WaitTerminal(client, id, "closed", output).message.empty(), "Missing PTY refusal message");
+    Wait(client, "connected");
+
+    Require(client.TerminalCommand("open", "", 80, 24, id), "PTY open rejected");
+    WaitTerminal(client, id, "open", output, "fixture-ready\r\n");
+    Require(!client.TerminalCommand("open", "", 80, 24, id), "Duplicate PTY accepted");
+    Require(!client.StartRemote({RemoteAction::List, ".", ""}, id), "SFTP accepted during PTY");
+    Require(!client.TerminalCommand("resize", "", 120, 301, id), "Invalid PTY resize accepted");
+    Require(client.TerminalCommand("resize", "", 120, 36, id), "PTY resize rejected");
+    const std::string input = u8"终端-echo\r";
+    Require(client.TerminalCommand("write", input, 0, 0, id), "PTY input rejected");
+    WaitTerminal(client, id, "open", output, input);
+    Require(client.TerminalCommand("write", "fixture-exit\r", 0, 0, id), "PTY EOF scenario rejected");
+    const std::string tail(40000, 'x');
+    Require(WaitTerminal(client, id, "closed", output, tail + "fixture-end").message.empty(),
+        "Unexpected PTY EOF error");
+    RunRemote(client, RemoteAction::List, ".");
+
+    output.clear();
+    Require(client.TerminalCommand("open", "", 80, 24, id), "PTY reopen rejected");
+    WaitTerminal(client, id, "open", output, "fixture-ready\r\n");
+    Require(client.TerminalCommand("close", "", 0, 0, id), "PTY close rejected");
+    WaitTerminal(client, id, "closed", output);
+    Require(!client.TerminalCommand("write", input, 0, 0, id), "Write accepted after PTY close");
+    RunRemote(client, RemoteAction::List, ".");
+
+    output.clear();
+    Require(client.TerminalCommand("open", "", 80, 24, id), "PTY disconnect scenario rejected");
+    WaitTerminal(client, id, "open", output, "fixture-ready\r\n");
+    client.Disconnect();
+    Wait(client, "idle", 1000);
+    WaitTerminal(client, id, "closed", output);
 }
 
 int main(int argc, char **argv) {
     try {
-        Require(argc == 4, "port mode fingerprint required");
+        Require(argc >= 4, "port mode fingerprint required");
         int port = std::atoi(argv[1]); std::string mode = argv[2];
+        const bool keyMode = mode.rfind("pubkey", 0) == 0;
+        // The harness passes the key directory and passphrase for key scenarios only.
+        std::string keyDir = keyMode && argc >= 6 ? argv[4] : "";
+        std::string passphrase = keyMode && argc >= 6 ? argv[5] : "";
         SshClient client;
         Require(!client.Connect("example.com", port), "MVP must reject DNS names");
         Require(!client.Connect("127.0.0.1", 65536), "Invalid port accepted");
         Require(!client.Authenticate("tester", "secret", "fake"), "Auth before handshake accepted");
+        Require(!client.AuthenticateWithKey("tester", "key", "", "SHA256:fake"), "Key auth before handshake accepted");
+        Require(!client.AuthenticateWithKey("", "key", "", "SHA256:fake"), "Empty user accepted");
+        Require(!client.TerminalCommand("open", "", 80, 24, client.Status().connectionId),
+            "PTY opened before authentication");
         Require(client.Connect("127.0.0.1", port), "Connect rejected");
         Require(!client.Connect("127.0.0.1", port), "Duplicate connection accepted");
         if (mode == "stall") {
@@ -188,10 +255,32 @@ int main(int argc, char **argv) {
         } else {
             Wait(client, "verify");
             Require(client.Status().fingerprint == argv[3], "Fingerprint does not match server");
-            Require(!client.Authenticate("tester", "secret", "SHA256:wrong"), "Wrong fingerprint accepted");
-            Require(client.Status().state == "verify", "Wrong fingerprint changed state");
+            if (keyMode) {
+                Require(!client.AuthenticateWithKey("tester", "key", "", "SHA256:wrong"), "Wrong fingerprint accepted for key");
+                Require(client.Status().state == "verify", "Wrong fingerprint changed state for key");
+                Require(!client.AuthenticateWithKey("tester", std::string(64 * 1024 + 1, 'k'), "", argv[3]),
+                    "Oversized key accepted");
+            } else {
+                Require(!client.Authenticate("tester", "secret", "SHA256:wrong"), "Wrong fingerprint accepted");
+                Require(client.Status().state == "verify", "Wrong fingerprint changed state");
+            }
             if (mode == "reject") {
                 client.Disconnect(); Wait(client, "idle", 1000);
+            } else if (keyMode) {
+                std::string keyPath = keyDir + "/id_rsa";
+                std::string keyPassphrase = "";
+                if (mode == "pubkey-wrong") keyPath = keyDir + "/id_other";
+                if (mode == "pubkey-encrypted") { keyPath = keyDir + "/id_encrypted"; keyPassphrase = passphrase; }
+                std::string material = ReadFile(keyPath);
+                Require(client.AuthenticateWithKey("tester", material, keyPassphrase, argv[3]), "Key auth rejected");
+                if (mode == "pubkey-wrong" || mode == "pubkey-password-only") {
+                    Wait(client, "error");
+                } else {
+                    Wait(client, "connected");
+                    if (mode == "pubkey-terminal") TestTerminal(client);
+                    client.Disconnect();
+                    Wait(client, "idle", 1000);
+                }
             } else {
                 Require(client.Authenticate("tester", mode == "bad" ? "wrong" : "secret", argv[3]), "Auth rejected");
                 if (mode == "bad") Wait(client, "error");
@@ -202,6 +291,12 @@ int main(int argc, char **argv) {
                         if (mode == "sftp") TestSftp(client);
                         if (mode == "reconnect") TestInterruptedUpload(client, port, argv[3]);
                         if (mode == "no-sftp") RunRemote(client, RemoteAction::List, ".", "", "failed");
+                    // Detection latency depends on the host socket layer; allow more than the default
+                    // window while still failing if the close is never noticed.
+                    if (mode == "remote-close") Wait(client, "error", 30000);
+                    else {
+                        if (mode == "sftp") TestSftp(client);
+                        if (mode == "terminal") TestTerminal(client);
                         client.Disconnect();
                         Wait(client, "idle", 1000);
                     }
