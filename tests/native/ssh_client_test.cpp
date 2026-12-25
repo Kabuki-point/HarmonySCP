@@ -68,6 +68,9 @@ void TestRemoteBrowser(SshClient &client) {
     RunRemote(client, RemoteAction::RemoveDirectory, "/work/renamed");
     RunRemote(client, RemoteAction::RemoveDirectory, "/work", "", "failed");
     RunRemote(client, RemoteAction::RemoveFile, "/work/link", "", "failed");
+    RunRemote(client, RemoteAction::List, "/too-many", "", "failed");
+    Require(RunRemote(client, RemoteAction::List, "/boundary").entries.size() == 5000,
+        "5000-entry boundary rejected");
 }
 
 void TestSftp(SshClient &client) {
@@ -131,6 +134,43 @@ void TestSftp(SshClient &client) {
     RunRemote(client, RemoteAction::RemoveFile, "/work/已重命名.bin", "", "failed");
 }
 
+void TestInterruptedUpload(SshClient &client, int port, const char *fingerprint) {
+    FILE *source = tmpfile();
+    Require(source && ftruncate(fileno(source), 2 * 1024 * 1024) == 0, "Create source failed");
+    Require(client.StartTransfer(true, fileno(source), "/retry.bin", client.Status().connectionId),
+        "Upload rejected");
+    fclose(source);
+    Wait(client, "error", 20000);
+    auto reconnect = [&](const char *user) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!client.Connect("127.0.0.1", port)) {
+            Require(std::chrono::steady_clock::now() < deadline, "Reconnect rejected");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        Wait(client, "verify");
+        Require(client.Authenticate(user, "secret", fingerprint), "Reauthentication rejected");
+        Wait(client, "connected");
+    };
+    reconnect("other");
+    const auto before = RunRemote(client, RemoteAction::List, "/").entries;
+    Require(before.size() == 2 && std::all_of(before.begin(), before.end(), [](const RemoteEntry &entry) {
+        return entry.name.find(".harmonyscp-") == 0 && entry.size > 0;
+    }), "Wrong account cleaned the upload or final target was published");
+    client.Disconnect();
+    Wait(client, "idle");
+    reconnect("tester");
+    const auto entries = RunRemote(client, RemoteAction::List, "/").entries;
+    Require(entries.size() == 1 && entries.front().name == ".harmonyscp-foreign.part",
+        "Reconnect left a partial file or removed another upload");
+    source = tmpfile();
+    Require(source && fwrite("retry", 1, 5, source) == 5, "Write retry failed");
+    rewind(source);
+    Require(client.StartTransfer(true, fileno(source), "/retry.bin", client.Status().connectionId),
+        "Retry rejected");
+    fclose(source);
+    Require(WaitTransfer(client).state == "succeeded", "Retry failed");
+}
+
 int main(int argc, char **argv) {
     try {
         Require(argc == 4, "port mode fingerprint required");
@@ -157,9 +197,11 @@ int main(int argc, char **argv) {
                 if (mode == "bad") Wait(client, "error");
                 else {
                     Wait(client, "connected");
-                    if (mode == "remote-close") Wait(client, "error");
+                    if (mode == "remote-close") Wait(client, "error", 30000);
                     else {
                         if (mode == "sftp") TestSftp(client);
+                        if (mode == "reconnect") TestInterruptedUpload(client, port, argv[3]);
+                        if (mode == "no-sftp") RunRemote(client, RemoteAction::List, ".", "", "failed");
                         client.Disconnect();
                         Wait(client, "idle", 1000);
                     }
