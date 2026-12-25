@@ -75,6 +75,7 @@ public:
 
     TransferOutcome RunTransfer(const TransferRequest &request,
         const std::function<void(uint64_t, uint64_t)> &progress) {
+        uint64_t uploadLimit = 0;
         TransferOutcome outcome{"succeeded", request.upload ? "文件已上传" : "下载完成，可保存到设备"};
         try {
             CheckCancelled();
@@ -84,7 +85,8 @@ public:
             }
             OpenSftp();
             if (request.upload) {
-                Upload(request, static_cast<uint64_t>(info.st_size), progress);
+                uploadLimit = static_cast<uint64_t>(info.st_size);
+                Upload(request, uploadLimit, progress);
             } else {
                 Download(request, progress);
             }
@@ -96,9 +98,69 @@ public:
 
         Cleanup();
         if (temporaryCreated_ || temporaryOpenUnconfirmed_) outcome.message += "，远端可能有临时文件残留";
+        // Only a confirmed exclusive create establishes ownership. Never guess after a lost open reply.
+        if (temporaryCreated_ && !publishUnconfirmed_) {
+            outcome.abandonedUpload = temporaryPath_;
+            outcome.uploadLimit = uploadLimit;
+        }
         if (publishUnconfirmed_) outcome.message += "，请核对远端目标是否已生成";
         outcome.sessionUsable = sessionUsable_;
         return outcome;
+    }
+
+    bool Recover(const UploadOwner &owner, std::vector<PendingUpload> &pending) {
+        const auto deadline = Clock::now() + CLEANUP_TIMEOUT;
+        try {
+            for (auto it = pending.begin(); it != pending.end() && Clock::now() < deadline;) {
+                if (!(it->owner == owner)) {
+                    ++it;
+                    continue;
+                }
+                CheckCancelled();
+                if (!sftp_) {
+                    sftp_ = RetryUntil([&]() { return libssh2_sftp_init(session_); }, deadline, true);
+                    if (!sftp_) Fail("无法启动 SFTP 清理");
+                }
+                LIBSSH2_SFTP_ATTRIBUTES attributes{};
+                const int rc = RetryUntil([&]() {
+                    return libssh2_sftp_lstat(sftp_, it->path.c_str(), &attributes);
+                }, deadline, true);
+                if (rc != 0) {
+                    if (libssh2_session_last_errno(session_) == LIBSSH2_ERROR_SFTP_PROTOCOL &&
+                        libssh2_sftp_last_error(sftp_) == LIBSSH2_FX_NO_SUCH_FILE) {
+                        it = pending.erase(it);
+                        continue;
+                    }
+                    if (libssh2_session_last_errno(session_) != LIBSSH2_ERROR_SFTP_PROTOCOL) {
+                        Fail("无法核对临时文件");
+                    }
+                    ++it;
+                    continue;
+                }
+                // A changed type or impossible size means this path can no longer be trusted.
+                if (!(attributes.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) ||
+                    !(attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) ||
+                    !LIBSSH2_SFTP_S_ISREG(attributes.permissions) || attributes.filesize > it->limit) {
+                    it = pending.erase(it);
+                    continue;
+                }
+                CheckCancelled();
+                if (RetryUntil([&]() { return libssh2_sftp_unlink(sftp_, it->path.c_str()); },
+                    deadline, true) != 0) {
+                    if (libssh2_session_last_errno(session_) != LIBSSH2_ERROR_SFTP_PROTOCOL) {
+                        Fail("无法清理临时文件");
+                    }
+                    ++it;
+                    continue;
+                }
+                it = pending.erase(it);
+            }
+        } catch (const Cancelled &) {
+        } catch (const std::exception &) {
+            // Keep unconfirmed deletions for the next authenticated connection.
+        }
+        Cleanup();
+        return sessionUsable_;
     }
 
     TransferOutcome RunRemote(const RemoteRequest &request, RemoteStatus &result) {
@@ -447,6 +509,11 @@ private:
 TransferOutcome RunSftpTransfer(LIBSSH2_SESSION *session, int socket, const TransferRequest &request,
     const std::function<bool()> &cancelled, const std::function<void(uint64_t, uint64_t)> &progress) {
     return SftpOperation(session, socket, cancelled).RunTransfer(request, progress);
+}
+
+bool RecoverUploads(LIBSSH2_SESSION *session, int socket, const std::function<bool()> &cancelled,
+    const UploadOwner &owner, std::vector<PendingUpload> &pending) {
+    return SftpOperation(session, socket, cancelled).Recover(owner, pending);
 }
 
 TransferOutcome RunSftpRemote(LIBSSH2_SESSION *session, int socket, const RemoteRequest &request,

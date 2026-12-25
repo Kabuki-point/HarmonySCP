@@ -1,205 +1,20 @@
-"""Local-only SSH integration server. Run with a Python env containing paramiko.
-Usage: python integration.py /absolute/path/to/ssh_client_test
-Test credentials below are synthetic and only accepted on loopback.
-"""
-import base64
-import hashlib
-import errno
-import logging
-import os
-import posixpath
-from queue import Empty, Queue
-from pathlib import Path
-import socket
-import subprocess
-import sys
-import tempfile
-import threading
-import time
-import paramiko
+"""Local Native SSH/SFTP integration runner."""
+from sftp_fixture import *
 
-logging.getLogger('paramiko').setLevel(logging.CRITICAL)
-key = paramiko.RSAKey.generate(2048)
-fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
-# One authorised client key per run; the public halves are handed to the client under test
-# as OpenSSH files inside a temporary directory that is removed after the run.
-client_key = paramiko.RSAKey.generate(2048)
-other_key = paramiko.RSAKey.generate(2048)
-CLIENT_PASSPHRASE = 'test-passphrase-9f2'
-client_pubkey = client_key.get_name() + ' ' + client_key.get_base64()
-
-class Server(paramiko.ServerInterface):
-    def __init__(self, sftp_enabled, terminal_enabled, auth_mode):
-        self.attempts = 0
-        self.key_attempts = 0
-        self.sftp_enabled = sftp_enabled
-        self.terminal_enabled = terminal_enabled
-        self.auth_mode = auth_mode
-        self.shells = Queue()
-        self.pty_requests = []
-        self.window_changes = []
-
-    def check_channel_request(self, kind, chanid):
-        if self.sftp_enabled and kind == 'session':
-            return paramiko.OPEN_SUCCEEDED
-        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-    def get_allowed_auths(self, username):
-        return self.auth_mode
+class ReconnectServer(Server):
     def check_auth_password(self, username, password):
-        self.attempts += 1
-        if self.auth_mode == 'password' and (username, password) == ('tester', 'secret'):
-            return paramiko.AUTH_SUCCESSFUL
-        return paramiko.AUTH_FAILED
-    def check_auth_publickey(self, username, server_key):
-        self.key_attempts += 1
-        # Paramiko calls this even when only password is advertised, so enforce the
-        # advertised method here; otherwise a key-only client would wrongly succeed.
-        if self.auth_mode == 'password':
-            return paramiko.AUTH_FAILED
-        if username != 'tester':
-            return paramiko.AUTH_FAILED
-        return paramiko.AUTH_SUCCESSFUL if server_key.asbytes() == client_key.asbytes() else paramiko.AUTH_FAILED
-
-    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
-        self.pty_requests.append((term, width, height))
-        return self.terminal_enabled and width != 42
-
-    def check_channel_shell_request(self, channel):
-        if not self.terminal_enabled:
-            return False
-        self.shells.put(channel)
-        return True
-
-    def check_channel_window_change_request(self, channel, width, height, pixelwidth, pixelheight):
-        self.window_changes.append((width, height))
-        return self.terminal_enabled
+        if username == 'other' and self.attempts == 1:
+            username = 'tester'
+        return super().check_auth_password(username, password)
 
 
-def echo_shell(channel):
-    """Deterministic byte echo. No commands are executed by the fixture."""
-    pending = bytearray()
-    try:
-        channel.settimeout(8)
-        channel.sendall(b'fixture-ready\r\n')
-        while data := channel.recv(4096):
-            pending.extend(data)
-            while b'\r' in pending:
-                end = pending.index(b'\r') + 1
-                line = bytes(pending[:end])
-                del pending[:end]
-                if line == b'fixture-exit\r':
-                    channel.sendall(b'x' * 40000 + b'fixture-end')
-                    channel.shutdown_write()
-                    return
-                channel.sendall(line)
-    except (EOFError, OSError):
-        pass
-    finally:
-        channel.close()
-
-
-class SlowFile(paramiko.SFTPHandle):
-    def stat(self):
-        stream = getattr(self, 'readfile', None) or self.writefile
-        return paramiko.SFTPAttributes.from_stat(os.fstat(stream.fileno()))
-
-    def read(self, offset, length):
-        time.sleep(0.02)
-        return super().read(offset, length)
-
-    def write(self, offset, data):
-        time.sleep(0.02)
-        return super().write(offset, data)
-
-
-class SftpFixture(paramiko.SFTPServerInterface):
-    def __init__(self, server, root):
-        super().__init__(server)
-        self.root = root.resolve()
-
-    def canonicalize(self, path):
-        return posixpath.normpath(path if path.startswith('/') else '/work/' + path)
-
-    def local(self, path):
-        if '..' in path.split('/') or path.startswith('/denied'):
-            raise PermissionError(errno.EACCES, 'Path is outside the test fixture')
-        local = self.root / path.lstrip('/')
-        if not local.parent.resolve().is_relative_to(self.root) and local != self.root:
-            raise PermissionError(errno.EACCES, 'Path is outside the test fixture')
-        return local
-
-    def list_folder(self, path):
-        try:
-            result = []
-            for item in self.local(path).iterdir():
-                entry = paramiko.SFTPAttributes.from_stat(item.lstat(), item.name)
-                result.append(entry)
-            return result
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def lstat(self, path):
-        try:
-            return paramiko.SFTPAttributes.from_stat(self.local(path).lstat())
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def mkdir(self, path, attr):
-        try:
-            self.local(path).mkdir(mode=attr.st_mode)
-            return paramiko.SFTP_OK
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def rmdir(self, path):
-        try:
-            self.local(path).rmdir()
-            return paramiko.SFTP_OK
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def open(self, path, flags, attr):
-        try:
-            fd = os.open(self.local(path), flags, 0o600)
-            writing = bool(flags & os.O_WRONLY)
-            stream = os.fdopen(fd, 'wb' if writing else 'rb')
-            handle = SlowFile(flags)
-            if writing:
-                handle.writefile = stream
-            else:
-                handle.readfile = stream
-            return handle
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def stat(self, path):
-        try:
-            return paramiko.SFTPAttributes.from_stat(self.local(path).stat())
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def rename(self, oldpath, newpath):
-        try:
-            old = self.local(oldpath)
-            new = self.local(newpath)
-            if old.is_dir():
-                if os.path.lexists(new):
-                    raise FileExistsError(errno.EEXIST, 'Destination already exists')
-                old.rename(new)
-            else:
-                os.link(old, new)
-                old.unlink()
-            return paramiko.SFTP_OK
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
-    def remove(self, path):
-        try:
-            self.local(path).unlink()
-            return paramiko.SFTP_OK
-        except OSError as error:
-            return paramiko.SFTPServer.convert_errno(error.errno)
-
+for mode in ('reconnect', 'ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 'no-sftp'):
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    port = listener.getsockname()[1]
+    server = ReconnectServer(True) if mode == 'reconnect' else Server(mode in ('sftp', 'no-sftp'))
+    stop = threading.Event()
+    temporary = tempfile.TemporaryDirectory() if mode in ('sftp', 'reconnect') else None
 
 for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 'terminal',
              'pubkey-ok', 'pubkey-wrong', 'pubkey-encrypted', 'pubkey-password-only', 'pubkey-terminal'):
@@ -216,9 +31,20 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 
     keyring = None
     if temporary:
         root = Path(temporary.name)
+    if mode == 'reconnect':
+        foreign = root / '.harmonyscp-foreign.part'
+        foreign.write_bytes(b'keep')
+    if mode == 'sftp':
         work = root / 'work'
         work.mkdir()
         (work / 'keep.txt').write_bytes(b'keep')
+        (work / 'link').symlink_to('keep.txt')
+        for folder, count in [('boundary', 5000), ('too-many', 5001)]:
+            (root / folder).mkdir()
+            for index in range(count):
+                (root / folder / str(index)).touch()
+        (root / 'large.bin').write_bytes(b'x' * (2 * 1024 * 1024))
+    def serve_once(attempt):
         (root / 'large.bin').write_bytes(b'x' * (2 * 1024 * 1024))
         # Creating a symlink needs SeCreateSymbolicLinkPrivilege or Developer Mode on Windows;
         # skip this mode with a clear message instead of failing the whole run.
@@ -249,6 +75,14 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 
             else:
                 transport = paramiko.Transport(connection)
                 transport.add_server_key(key)
+                if mode in ('sftp', 'reconnect'):
+                    transport.set_subsystem_handler('sftp', paramiko.SFTPServer, SftpFixture, root)
+                transport.start_server(server=server)
+                while not stop.wait(0.02) and transport.is_active():
+                    if mode == 'reconnect' and attempt == 0:
+                        if any(p != foreign and p.stat().st_size > 0 for p in root.glob('*.part')):
+                            transport.close()
+                            break
                 if temporary:
                     transport.set_subsystem_handler('sftp', paramiko.SFTPServer, SftpFixture, root)
                 transport.start_server(server=server)
@@ -267,6 +101,11 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 
         finally:
             if transport: transport.close()
             if connection: connection.close()
+    def serve():
+        for attempt in range(3 if mode == 'reconnect' else 1):
+            if stop.is_set():
+                break
+            serve_once(attempt)
     if mode == 'refused':
         listener.close()
         thread = None
@@ -275,6 +114,16 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
     try:
+        subprocess.run([sys.argv[1], str(port), mode, fingerprint], check=True, timeout=60)
+        if mode in ('reject', 'stall', 'refused'):
+            assert server.attempts == 0, 'Password sent before trust approval'
+        elif mode in ('ok', 'bad', 'remote-close', 'sftp', 'no-sftp'):
+            assert server.attempts == 1, 'Unexpected authentication attempt count'
+        if mode == 'reconnect':
+            assert server.attempts == 3
+            assert foreign.read_bytes() == b'keep'
+            assert (root / 'retry.bin').read_bytes() == b'retry'
+            assert list(root.glob('*.part')) == [foreign]
         argument = [sys.argv[1], str(port), mode, fingerprint]
         if keyring:
             argument += [keyring.name, CLIENT_PASSPHRASE]
@@ -309,5 +158,6 @@ for mode in ('ok', 'bad', 'reject', 'remote-close', 'stall', 'refused', 'sftp', 
         listener.close()
         if thread: thread.join(timeout=2)
         if temporary: temporary.cleanup()
+print('Reconnect cleanup, 6 SSH scenarios, SFTP transfer/management/boundary/cancellation checks and missing-subsystem check passed')
         if keyring: keyring.cleanup()
 print('SSH password and public key authentication, SFTP and PTY checks completed')

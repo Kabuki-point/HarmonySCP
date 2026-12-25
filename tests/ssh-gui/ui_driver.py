@@ -40,7 +40,7 @@ def swipe(down):
     # The first valid frame is the display/window, not a scrollable content column.
     frame = next(b for b in bounds if b[2] > b[0] and b[3] > b[1])
     width, height = frame[2] - frame[0], frame[3] - frame[1]
-    x, upper, lower = int(width * .86), int(height * .18), int(height * .80)
+    x, upper, lower = frame[0] + int(width * .86), frame[1] + int(height * .35), frame[1] + int(height * .80)
     shell('uitest', 'uiInput', 'swipe', x, upper if down else lower,
           x, lower if down else upper, 1800)
 
