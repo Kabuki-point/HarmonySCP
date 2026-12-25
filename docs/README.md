@@ -57,3 +57,5 @@
 - [2026-12-25 / 03：断线上传重连清理](changes/2026-12-25-03-sftp-reconnect-cleanup.md)
 
 - [2026-12-25 / 04：SFTP 断线修复与大文件专项复测](changes/2026-12-25-04-sftp-fix-retest.md)
+
+- [2026-12-25 / 05：整理测试报告与版本验证结论](changes/2026-12-25-05-test-report-summary.md)
