@@ -69,4 +69,5 @@
 - [2026-12-24 / 03：补齐 desktop-ui 异常与传输验证](changes/2026-12-24-03-desktop-ui-more-regression.md)
 - [2026-12-24 / 04：整理 desktop-ui 未验证事项移交说明](changes/2026-12-24-04-unverified-handover.md)
 - [2026-12-24 / 05：P1 追加验证：V3 断线复查、SFTP 目录操作与 V2 模型不可达](changes/2026-12-24-05-p1-additional-verification.md)
+- [2026-12-25 / 01：继续补验 P1：异常模式、公钥/带口令、终端功能键与登录失败路径](changes/2026-12-25-01-p1-continued-verification.md)
 - [新改动记录模板](changes/TEMPLATE.md)
