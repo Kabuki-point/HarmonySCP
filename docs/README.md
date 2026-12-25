@@ -17,6 +17,20 @@
 - [2026-12-22 分支测试与合并评估](validation/branch-merge-audit-2026-12-22.md)
 - [SSH 终端与 Phone 验证](validation/terminal-phone-validation.md)
 - [第三方依赖来源与许可证](../third_party/NOTICE.md)
+- [SSH 运维助手 V1 / V2 / V3 分版与验收](validation/ssh-ops-delivery.md)
+- [SSH 运维助手模拟器验收（2026-12-17）](validation/ssh-ops-delivery-emulator.md)
+- [可信服务器注册列表模拟器验收（2026-12-22）](validation/trusted-servers.md)
+- [课程最终交付差距与收尾优先级（2026-12-22）](validation/course-final-readiness.md)
+- [外部 Agent 部署、真实模型与自动闭环验证（2026-12-22）](validation/external-agent.md)
+- [desktop-ui 模拟器回归与真实 DeepSeek 链路（2026-12-24）](validation/desktop-ui-regression.md)
+- [desktop-ui 未验证事项移交说明（2026-12-24）](validation/unverified-handover.md)
+
+## 前端与接口交接
+
+- [前端交接、组件与业务接口](api/README.md)
+- [Native 全部接口、参数和状态](api/native.md)
+- [模型系统提示词、工具 Schema 与调用契约](api/assistant-prompt.md)
+- [外部 Agent 与 UI 接入契约：授权、自动调查/执行/复查](api/external-agent.md)
 
 ## Agent 改动记录
 
@@ -45,6 +59,21 @@
 - [2026-11-15 / 01：SSH 公钥认证（第二批：UI 与设备端实测）](changes/2026-11-15-01-ssh-key-auth-ui.md)
 - [2026-12-03 / 01：验证 SSH 终端分支并修复测试服务](changes/2026-12-03-01-termark-phone-verification.md)
 - [2026-12-04 / 01：整合 SSH、SFTP 和终端基线](changes/2026-12-04-01-core-branch-integration.md)
+- [2026-12-07 / 01：SSH 监控、只读助手与服务恢复分版实现](changes/2026-12-07-01-ssh-ops-delivery.md)
+- [2026-12-07 / 02：前端接口交接与模型提示词核对](changes/2026-12-07-02-frontend-api-handoff.md)
+- [2026-12-16 / 01：将 SSH 运维助手合入主线](changes/2026-12-16-01-main-merge-ssh-ops-delivery.md)
+- [2026-12-17 / 01：修复恢复面板按钮始终禁用](changes/2026-12-17-01-recovery-panel-button.md)
+- [2026-12-22 / 01：实现可信服务器注册列表](changes/2026-12-22-01-trusted-server-registry.md)
+- [2026-12-22 / 02：同步最新分支并核对课程交付差距](changes/2026-12-22-02-course-final-readiness.md)
+- [2026-12-22 / 03：外部 Agent 授权自动调查、执行与复查](changes/2026-12-22-03-external-ops-agent.md)
+- [2026-12-22 / 05：桌面和平板自适应工作区](changes/2026-12-22-05-desktop-ui.md)
+- [2026-12-23 / 01：完整 GUI 接入外部 Agent](changes/2026-12-23-01-desktop-agent.md)
+- [2026-12-24 / 01：补充 desktop-ui 模拟器回归与真实 DeepSeek 验证记录](changes/2026-12-24-01-desktop-ui-regression.md)
+- [2026-12-24 / 02：补充异常路径回归并修复处置记录列表刷新](changes/2026-12-24-02-recovery-record-refresh.md)
+- [2026-12-24 / 03：补齐 desktop-ui 异常与传输验证](changes/2026-12-24-03-desktop-ui-more-regression.md)
+- [2026-12-24 / 04：整理 desktop-ui 未验证事项移交说明](changes/2026-12-24-04-unverified-handover.md)
+- [2026-12-24 / 05：P1 追加验证：V3 断线复查、SFTP 目录操作与 V2 模型不可达](changes/2026-12-24-05-p1-additional-verification.md)
+- [2026-12-25 / 01：继续补验 P1：异常模式、公钥/带口令、终端功能键与登录失败路径](changes/2026-12-25-01-p1-continued-verification.md)
 - [新改动记录模板](changes/TEMPLATE.md)
 
 - [2026-11-11 / 01：SFTP 测试基础扩展](changes/2026-11-11-01-sftp-tests.md)

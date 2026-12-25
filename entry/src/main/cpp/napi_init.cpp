@@ -197,6 +197,69 @@ static napi_value ReadTerminal(napi_env env, napi_callback_info info) {
     return result;
 }
 
+static napi_value StartExec(napi_env env, napi_callback_info info) {
+    size_t count = 4; napi_value args[4];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string kind, argument;
+    uint32_t requestId, connectionId;
+    if (count != 4 || !String(env, args[0], kind, 16) || !String(env, args[1], argument, 512) ||
+        !ConnectionId(env, args[2], requestId) || !ConnectionId(env, args[3], connectionId)) return Bool(env, false);
+    return Bool(env, client.StartExec(kind, argument, requestId, connectionId));
+}
+
+static napi_value CancelExec(napi_env env, napi_callback_info info) {
+    size_t count = 2; napi_value args[2];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    uint32_t requestId, connectionId;
+    if (count == 2 && ConnectionId(env, args[0], requestId) && ConnectionId(env, args[1], connectionId)) {
+        client.CancelExec(requestId, connectionId);
+    }
+    napi_value result; napi_get_undefined(env, &result); return result;
+}
+
+static napi_value GetExecStatus(napi_env env, napi_callback_info info) {
+    const auto status = client.GetExecStatus();
+    napi_value result; napi_create_object(env, &result);
+    SetString(env, result, "state", status.state);
+    SetString(env, result, "message", status.message);
+    SetString(env, result, "output", status.output);
+    SetNumber(env, result, "exitCode", status.exitCode);
+    SetNumber(env, result, "requestId", status.requestId);
+    SetNumber(env, result, "connectionId", status.connectionId);
+    SetNumber(env, result, "sampledAt", status.sampledAt);
+    return result;
+}
+
+static napi_value ConfigureRecovery(napi_env env, napi_callback_info info) {
+    size_t count = 2; napi_value args[2];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string service; uint32_t connectionId;
+    if (count != 2 || !String(env, args[0], service, 200) || !ConnectionId(env, args[1], connectionId)) {
+        return Bool(env, false);
+    }
+    return Bool(env, client.ConfigureRecovery(service, connectionId));
+}
+
+static napi_value PrepareRecovery(napi_env env, napi_callback_info info) {
+    size_t count = 3; napi_value args[3];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string service, fingerprint, token; uint32_t connectionId;
+    if (count == 3 && String(env, args[0], service, 200) && String(env, args[1], fingerprint, 128) &&
+        ConnectionId(env, args[2], connectionId)) {
+        token = client.PrepareRecovery(service, fingerprint, connectionId);
+    }
+    napi_value result; napi_create_string_utf8(env, token.c_str(), token.size(), &result); return result;
+}
+
+static napi_value StartRecovery(napi_env env, napi_callback_info info) {
+    size_t count = 3; napi_value args[3];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    std::string token; uint32_t requestId, connectionId;
+    if (count != 3 || !String(env, args[0], token, 64) || !ConnectionId(env, args[1], requestId) ||
+        !ConnectionId(env, args[2], connectionId)) return Bool(env, false);
+    return Bool(env, client.StartRecovery(token, requestId, connectionId));
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"connect", nullptr, Connect, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -210,7 +273,13 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"startRemote", nullptr, StartRemote, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteStatus", nullptr, GetRemoteStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"terminalCommand", nullptr, TerminalCommand, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"readTerminal", nullptr, ReadTerminal, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"readTerminal", nullptr, ReadTerminal, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"startExec", nullptr, StartExec, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"cancelExec", nullptr, CancelExec, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"execStatus", nullptr, GetExecStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"configureRecovery", nullptr, ConfigureRecovery, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"prepareRecovery", nullptr, PrepareRecovery, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"startRecovery", nullptr, StartRecovery, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc); return exports;
 }

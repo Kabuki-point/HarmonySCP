@@ -48,3 +48,24 @@ export const terminalCommand: (action: string, data: string, cols: number, rows:
   connectionId: number) => boolean;
 /** Drains the queued bytes for this connection. */
 export const readTerminal: (connectionId: number) => TerminalSnapshot;
+
+export interface ExecStatus {
+  state: string;
+  message: string;
+  output: string;
+  exitCode: number;
+  requestId: number;
+  connectionId: number;
+  /** Phone receipt time in milliseconds since the Unix epoch. */
+  sampledAt: number;
+}
+/** Fixed tools: monitor, disks, processes (cpu/memory), service, logs and loopback health. */
+export const startExec: (kind: string, argument: string, requestId: number, connectionId: number) => boolean;
+export const cancelExec: (requestId: number, connectionId: number) => void;
+export const execStatus: () => ExecStatus;
+/** Explicit user allowlist, scoped to this authenticated connection. Empty service revokes it. */
+export const configureRecovery: (service: string, connectionId: number) => boolean;
+/** A 60-second, single-use token bound to the verified fingerprint, connection and allowlisted service. */
+export const prepareRecovery: (service: string, fingerprint: string, connectionId: number) => string;
+/** Fixed systemctl start after worker-side state precheck; no sudo or automatic replay. */
+export const startRecovery: (token: string, requestId: number, connectionId: number) => boolean;

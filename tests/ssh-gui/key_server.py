@@ -66,15 +66,50 @@ class BoundedSftp(paramiko.SFTPServerInterface):
         try:
             descriptor = os.open(self._local(path), flags, 0o600)
             stream = os.fdopen(descriptor, 'wb' if flags & os.O_WRONLY else 'rb')
-            handle = paramiko.SFTPHandle(flags)
-            if flags & os.O_WRONLY:
-                handle.writefile = stream
-            else:
-                handle.readfile = stream
+            handle = SizedHandle(flags)
+            handle.writefile = stream if flags & os.O_WRONLY else None
+            handle.readfile = None if flags & os.O_WRONLY else stream
             return handle
         except OSError as error:
             return paramiko.SFTPServer.convert_errno(error.errno)
 
+    def rename(self, oldpath, newpath):
+        try:
+            os.rename(self._local(oldpath), self._local(newpath))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def mkdir(self, path, attr):
+        try:
+            os.mkdir(self._local(path), 0o755)
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def rmdir(self, path):
+        try:
+            os.rmdir(self._local(path))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def remove(self, path):
+        try:
+            os.unlink(self._local(path))
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+
+class SizedHandle(paramiko.SFTPHandle):
+    """Report real file attributes for fstat so native transfers can size a file."""
+
+    def stat(self):
+        stream = getattr(self, 'readfile', None) or getattr(self, 'writefile', None)
+        if stream is None:
+            return paramiko.SFTPAttributes()
+        return paramiko.SFTPAttributes.from_stat(os.fstat(stream.fileno()))
 
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
@@ -94,6 +129,15 @@ def main():
     host_key = load_or_create(DATA / 'host_key')
     allowed = load_or_create(DATA / 'client_allowed')
     denied = load_or_create(DATA / 'client_denied')
+    # Extra synthetic keys generated for Ed25519 / passphrase testing; the .pub
+    # files are optional so the original fixture keeps working without them.
+    allowed_keys = {allowed.get_base64()}
+    for extra in ('client_ed25519.pub', 'client_enc.pub'):
+        extra_file = DATA / extra
+        if extra_file.exists():
+            parts = extra_file.read_text(encoding='utf-8').strip().split()
+            if len(parts) >= 2:
+                allowed_keys.add(parts[1])
     fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(host_key.asbytes()).digest()).decode().rstrip('=')
     lock = threading.Lock()
     events = []
@@ -133,7 +177,7 @@ def main():
 
         def check_auth_publickey(self, username, key):
             offered = key.get_base64()
-            match = offered == allowed.get_base64()
+            match = offered in allowed_keys
             record('key_offered', self.connection, 'allowed' if match else 'denied')
             if not match:
                 # Enforce here: Paramiko still calls this when only password is advertised.

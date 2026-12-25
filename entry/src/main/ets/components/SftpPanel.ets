@@ -6,6 +6,8 @@ const DOWNLOAD_FILE: string = '/payload';
 
 @Component
 export struct SftpPanel {
+  @Prop visiblePage: boolean = true;
+  @Prop expanded: boolean = false;
   @Prop connected: boolean = false;
   @State directory: string = '';
   @State pathInput: string = '.';
@@ -140,7 +142,7 @@ export struct SftpPanel {
       return;
     }
     if (this.browserConnection !== connection.connectionId) {
-      if (this.blocked()) return;
+      if (!this.visiblePage || this.blocked()) return;
       this.browserConnection = connection.connectionId;
       this.navigate('.');
       return;
@@ -187,6 +189,13 @@ export struct SftpPanel {
       }
     }
     if (this.listing) this.editor = '';
+  }
+
+  private fileSize(size: number): string {
+    if (size >= 1073741824) return (size / 1073741824).toFixed(1) + ' GiB';
+    if (size >= 1048576) return (size / 1048576).toFixed(1) + ' MiB';
+    if (size >= 1024) return (size / 1024).toFixed(1) + ' KiB';
+    return size.toString() + ' B';
   }
 
   private entryInfo(entry: RemoteEntry): string {
@@ -295,30 +304,104 @@ export struct SftpPanel {
   }
 
   @Builder
+  actions() {
+    Column({ space: 12 }) {
+      if (this.expanded) {
+        Text('文件详情').fontSize(18).fontWeight(FontWeight.Bold).width('100%')
+        if (!this.selected && !this.editor) {
+          Text('选择文件或文件夹查看详情').fontSize(14).fontColor('#64748B')
+        }
+      }
+      if (this.selected && (this.selected.kind === 'file' || this.selected.kind === 'directory')) {
+        if (this.expanded) {
+          Image(this.selected.kind === 'directory' ? $r('app.media.nav_files') : $r('app.media.file_document'))
+            .width(72).height(72).margin({ top: 12, bottom: 8 })
+        }
+        Text(this.selected.name).width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.entryInfo(this.selected)).fontSize(13).fontColor('#526580').width('100%')
+        Flex({ direction: this.expanded ? FlexDirection.Column : FlexDirection.Row }) {
+          if (this.selected.kind === 'file') {
+            Button('下载文件').width(this.expanded ? '100%' : '33%').margin({ bottom: 8 }).enabled(!this.blocked() && !this.editor && !this.readyToSave)
+              .onClick(() => { if (this.selected) this.start(false, this.selected.name); })
+          } else {
+            Button('打开文件夹').width(this.expanded ? '100%' : '33%').margin({ bottom: 8 }).enabled(!this.blocked() && !this.editor)
+              .onClick(() => { if (this.selected) this.navigate(this.childPath(this.selected.name)); })
+          }
+          Button('重命名').fontColor('#214879').backgroundColor('#E2EDFF').width(this.expanded ? '100%' : '33%').margin({ bottom: 8 }).enabled(!this.blocked() && !this.editor)
+            .onClick(() => { this.nameInput = this.selected?.name ?? ''; this.editor = 'rename'; })
+          Button('删除').backgroundColor('#FFF0EF').fontColor('#BD2535').width(this.expanded ? '100%' : '33%').margin({ bottom: 8 }).enabled(!this.blocked() && !this.editor)
+            .onClick(() => { this.editor = 'delete'; })
+        }.width('100%')
+      }
+      if (this.editor) {
+        if (this.editor === 'delete') {
+          Text(this.selected?.kind === 'directory' ?
+            '删除空文件夹「' + this.selected.name + '」？' :
+            '删除文件「' + (this.selected?.name ?? '') + '」？').width('100%')
+        } else {
+          TextInput({ placeholder: '输入名称', text: this.nameInput })
+            .onChange((value: string) => this.nameInput = value)
+        }
+        Row({ space: 6 }) {
+          Button(this.editor === 'delete' ? '确认删除' : '确认').layoutWeight(1)
+            .enabled(!this.blocked()).onClick(() => this.submitEdit())
+          Button('取消').layoutWeight(1).onClick(() => { this.editor = ''; })
+        }.width('100%')
+      }
+    }.width('100%')
+  }
+
+  @Builder
   remoteBrowser() {
     Column({ space: 8 }) {
-      TextInput({ placeholder: '远端目录路径，或 .', text: this.pathInput })
-        .enabled(!this.blocked() && !this.editor)
-        .onChange((value: string) => this.pathInput = value)
-      Row({ space: 6 }) {
-        Button('前往').layoutWeight(1).enabled(!this.blocked() && !this.editor)
-          .onClick(() => this.navigate(this.pathInput))
-        Button('上一级').layoutWeight(1)
-          .enabled(!this.blocked() && !this.editor && this.directory.length > 1)
-          .onClick(() => this.navigate(this.directory.substring(0, this.directory.lastIndexOf('/')) || '/'))
-        Button('刷新').layoutWeight(1).enabled(!this.blocked() && !this.editor)
-          .onClick(() => this.navigate(this.directory || this.pathInput))
+      GridRow({ columns: 12, gutter: { x: 8, y: 8 } }) {
+        GridCol({ span: this.expanded ? 7 : 12 }) {
+          TextInput({ placeholder: '远端目录路径，或 .', text: this.pathInput })
+            .enabled(!this.blocked() && !this.editor)
+            .onChange((value: string) => this.pathInput = value)
+            .onSubmit(() => this.navigate(this.pathInput))
+        }
+        GridCol({ span: this.expanded ? 5 : 12 }) {
+          Row({ space: 6 }) {
+            Button('前往').layoutWeight(1).enabled(!this.blocked() && !this.editor)
+              .onClick(() => this.navigate(this.pathInput))
+            Button('上一级').layoutWeight(1).fontColor('#214879').backgroundColor('#E8F1FF')
+              .enabled(!this.blocked() && !this.editor && this.directory.length > 1)
+              .onClick(() => this.navigate(this.directory.substring(0, this.directory.lastIndexOf('/')) || '/'))
+            Button('刷新').layoutWeight(1).fontColor('#214879').backgroundColor('#E8F1FF')
+              .enabled(!this.blocked() && !this.editor).onClick(() => this.navigate(this.directory || this.pathInput))
+          }.width('100%')
+        }
       }.width('100%')
       if (this.directory) {
         Text(this.directory).width('100%').fontWeight(FontWeight.Medium).copyOption(CopyOptions.InApp)
         if (this.entries.length > 0) {
+          if (this.expanded) {
+            Row({ space: 10 }) {
+              Text('名称').layoutWeight(1)
+              Text('大小').width(100)
+              Text('修改时间').width(142)
+            }.width('100%').padding(8).backgroundColor('#EFF4FB').borderRadius(8)
+          }
           List({ space: 3 }) {
             ForEach(this.entries, (entry: RemoteEntry) => {
               ListItem() {
-                Column({ space: 4 }) {
-                  Text(entry.name).fontSize(14).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(this.entryInfo(entry)).fontSize(11).fontColor('#64748B')
-                }.width('100%').alignItems(HorizontalAlign.Start).padding(8)
+                Row({ space: 10 }) {
+                  Image(entry.kind === 'directory' ? $r('app.media.nav_files') : $r('app.media.file_document'))
+                    .width(22).height(22)
+                  Column({ space: 4 }) {
+                    Text(entry.name).fontSize(15).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (!this.expanded) {
+                      Text(this.entryInfo(entry)).fontSize(11).fontColor('#64748B')
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  if (this.expanded) {
+                    Text(entry.kind === 'file' && entry.size >= 0 ? this.fileSize(entry.size) : '—')
+                      .fontSize(12).width(100).fontColor('#475569')
+                    Text(entry.modified >= 0 ? new Date(entry.modified * 1000).toLocaleString() : '—')
+                      .fontSize(12).width(142).fontColor('#475569')
+                  }
+                }.width('100%').padding(8).constraintSize({ minHeight: 50 })
                   .backgroundColor(this.selected?.name === entry.name ? '#DBEAFE' : '#F8FAFC')
                   .borderRadius(8)
                   .onClick(() => {
@@ -326,42 +409,12 @@ export struct SftpPanel {
                   })
                 }
             }, (entry: RemoteEntry) => entry.name + '|' + entry.kind + '|' + entry.size + '|' + entry.modified)
-          }.width('100%').height(Math.min(300, this.entries.length * 58))
+          }.width('100%').height(Math.min(this.expanded ? 440 : 300, this.entries.length * 58))
             .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
         }
-        Button('新建文件夹').width('100%').enabled(!this.blocked() && !this.editor)
+        Button('新建文件夹').width('100%').visibility(this.expanded ? Visibility.None : Visibility.Visible).enabled(!this.blocked() && !this.editor)
           .onClick(() => { this.nameInput = ''; this.editor = 'mkdir'; })
-        if (this.selected && (this.selected.kind === 'file' || this.selected.kind === 'directory')) {
-          Text(this.selected.name).width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 6 }) {
-            if (this.selected.kind === 'file') {
-              Button('下载文件').layoutWeight(1).enabled(!this.blocked() && !this.editor && !this.readyToSave)
-                .onClick(() => { if (this.selected) this.start(false, this.selected.name); })
-            } else {
-              Button('打开文件夹').layoutWeight(1).enabled(!this.blocked() && !this.editor)
-                .onClick(() => { if (this.selected) this.navigate(this.childPath(this.selected.name)); })
-            }
-            Button('重命名').layoutWeight(1).enabled(!this.blocked() && !this.editor)
-              .onClick(() => { this.nameInput = this.selected?.name ?? ''; this.editor = 'rename'; })
-            Button('删除').layoutWeight(1).enabled(!this.blocked() && !this.editor)
-              .onClick(() => { this.editor = 'delete'; })
-          }.width('100%')
-        }
-        if (this.editor) {
-          if (this.editor === 'delete') {
-            Text(this.selected?.kind === 'directory' ?
-              '删除空文件夹「' + this.selected.name + '」？' :
-              '删除文件「' + (this.selected?.name ?? '') + '」？').width('100%')
-          } else {
-            TextInput({ placeholder: '输入名称', text: this.nameInput })
-              .onChange((value: string) => this.nameInput = value)
-          }
-          Row({ space: 6 }) {
-            Button(this.editor === 'delete' ? '确认删除' : '确认').layoutWeight(1)
-              .enabled(!this.blocked()).onClick(() => this.submitEdit())
-            Button('取消').layoutWeight(1).onClick(() => { this.editor = ''; })
-          }.width('100%')
-        }
+        if (!this.expanded) this.actions()
       }
       if (this.listing || this.listMessage) {
         Text(this.listing ? '正在处理远端请求…' : this.listMessage).fontSize(12).width('100%')
@@ -372,11 +425,35 @@ export struct SftpPanel {
 
   build() {
     Column({ space: 10 }) {
-      Text('SFTP 远程文件').fontSize(17).fontWeight(FontWeight.Bold).width('100%')
-      if (this.connected) this.remoteBrowser()
-      Button(this.hasUpload ? '重新选择上传文件' : '选择上传文件')
-        .width('100%').enabled(!this.blocked() && !this.editor)
-        .onClick(() => { this.pickUpload(); })
+      Row({ space: 12 }) {
+        Text('SFTP 远程文件').fontSize(19).fontWeight(FontWeight.Bold).layoutWeight(1)
+        if (this.expanded && this.connected && this.directory) {
+          Button('新建文件夹').fontColor('#214879').backgroundColor('#E8F1FF')
+            .enabled(!this.blocked() && !this.editor).onClick(() => { this.nameInput = ''; this.editor = 'mkdir'; })
+        }
+        if (this.expanded) {
+          Button(this.hasUpload ? '重新选择上传文件' : '选择上传文件')
+            .enabled(!this.blocked() && !this.editor)
+            .onClick(() => { this.pickUpload(); })
+        }
+      }.width('100%')
+      if (!this.expanded) {
+        Button(this.hasUpload ? '重新选择上传文件' : '选择上传文件')
+          .width('100%').enabled(!this.blocked() && !this.editor)
+          .onClick(() => { this.pickUpload(); })
+      }
+      if (this.connected) {
+        Row({ space: 20 }) {
+          Column() {
+            this.remoteBrowser()
+          }.layoutWeight(1)
+          if (this.expanded) {
+            Column() {
+              this.actions()
+            }.width(248).padding(16).backgroundColor('#F5F8FE').borderRadius(14)
+          }
+        }.alignItems(VerticalAlign.Top).width('100%')
+      }
       if (this.hasUpload) {
         TextInput({ placeholder: '上传文件名', text: this.uploadName })
           .enabled(!this.blocked() && !this.editor)
@@ -408,7 +485,7 @@ export struct SftpPanel {
           })
         }.width('100%')
       }
-      Text(this.message).fontSize(13).lineHeight(21).fontColor('#64748B').width('100%')
+      Text(this.connected && this.message.startsWith('登录后浏览') ? '' : this.message).fontSize(13).lineHeight(21).fontColor('#64748B').width('100%')
     }.padding(22).width('100%').backgroundColor(Color.White).borderRadius(20).margin({ top: 16 })
   }
 }
