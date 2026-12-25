@@ -36,3 +36,5 @@ GUI 使用 750af32 加断线修复及导出诊断的组合快照，不能宣称�
 ## 收尾
 
 本轮隔离包卸载成功，精确映射移除后为 Empty；四个已确认归属本轮的导出样本均删除。夹具收到 SIGTERM 后临时凭据已删除，25422 已关闭；确认 MatePad 身份后停止本轮模拟器。原正式应用、其他样本及 GUI worktree 保留不变。收尾核验记录在忽略的 results/final-verification.json。
+
+本地功能、测试与报告提交：`cf7f293`（`feature/sftp-file-manager`）；54 个文件。提交后确认暂存区为空，剩余未提交项仅为此前锁文件、设备测试修改及崩溃转储；GUI worktree 仍干净。未推送。
