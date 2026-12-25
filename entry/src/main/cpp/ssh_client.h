@@ -58,6 +58,8 @@ private:
     std::chrono::steady_clock::time_point recoveryExpires_{};
     std::unique_ptr<RemoteRequest> pendingRemote_;
     std::unique_ptr<TransferRequest> pendingTransfer_;
+    // Accessed only by successive SSH workers, after joining the previous worker.
+    std::vector<PendingUpload> abandonedUploads_;
     std::thread worker_;
     std::atomic<bool> cancelled_{false};
     std::atomic<bool> transferCancelled_{false};

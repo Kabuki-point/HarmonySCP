@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / 'build' / 'ssh-gui'
+DATA = Path(os.environ.get('SSH_GUI_DATA', str(ROOT / 'build' / 'ssh-gui')))
 HOST_PORT = int(os.environ.get('SSH_GUI_HOST_PORT', '23222'))
 DEVICE_PORT = int(os.environ.get('SSH_GUI_DEVICE_PORT', '2222'))
 REFUSED_PORT = int(os.environ.get('SSH_GUI_REFUSED_PORT', '2223'))

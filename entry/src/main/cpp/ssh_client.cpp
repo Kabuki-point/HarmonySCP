@@ -356,6 +356,11 @@ void SshClient::Run(std::string host, int port) {
         }
         Erase(key);
         if (cancelled_) throw std::runtime_error("cancelled");
+        const UploadOwner owner{host, port, Status().fingerprint, user};
+        if (!RecoverUploads(session, fd, [&]() { return cancelled_.load(); }, owner, abandonedUploads_)) {
+            throw std::runtime_error("清理中断上传时连接断开，请重新连接");
+        }
+        if (cancelled_) throw std::runtime_error("cancelled");
         Set("connected", "SSH 登录成功，连接已建立");
         libssh2_keepalive_config(session, 1, 10);
         while (!cancelled_) {
@@ -398,6 +403,11 @@ void SshClient::Run(std::string host, int port) {
                         transferStatus_.bytes = bytes;
                         transferStatus_.total = total;
                     });
+                if (!outcome.abandonedUpload.empty()) {
+                    // Bound retained paths even if a server permanently denies removal.
+                    if (abandonedUploads_.size() == 64) abandonedUploads_.erase(abandonedUploads_.begin());
+                    abandonedUploads_.push_back({owner, std::move(outcome.abandonedUpload), outcome.uploadLimit});
+                }
                 request.reset();
                 {
                     std::lock_guard<std::mutex> lock(mutex_);

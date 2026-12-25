@@ -27,10 +27,32 @@ struct TransferOutcome {
     std::string state;
     std::string message;
     bool sessionUsable = true;
+    std::string abandonedUpload{};
+    uint64_t uploadLimit = 0;
 };
 
 TransferOutcome RunSftpTransfer(LIBSSH2_SESSION *session, int socket, const TransferRequest &request,
     const std::function<bool()> &cancelled, const std::function<void(uint64_t, uint64_t)> &progress);
+
+struct UploadOwner {
+    std::string host;
+    int port;
+    std::string fingerprint;
+    std::string user;
+
+    bool operator==(const UploadOwner &other) const {
+        return host == other.host && port == other.port && fingerprint == other.fingerprint && user == other.user;
+    }
+};
+
+struct PendingUpload {
+    UploadOwner owner;
+    std::string path;
+    uint64_t limit;
+};
+
+bool RecoverUploads(LIBSSH2_SESSION *session, int socket, const std::function<bool()> &cancelled,
+    const UploadOwner &owner, std::vector<PendingUpload> &pending);
 
 enum class RemoteAction { List, MakeDirectory, Rename, RemoveFile, RemoveDirectory };
 
